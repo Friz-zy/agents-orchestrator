@@ -1,0 +1,18 @@
+# Runner profiles (ADR-004 canonical schema)
+tmux-local:
+  type: tmux
+  capabilities: [tty, logs, cancel, replay, worktree, secrets_env, result_file]
+  max_concurrent: 2
+  timeout_seconds: 7200
+  logs:
+    mode: pty
+    raw_retention: disabled
+
+shell-local:
+  type: shell
+  capabilities: [logs, cancel, worktree, secrets_env, result_file]
+  max_concurrent: 2
+  timeout_seconds: 3600
+  logs:
+    mode: split_stdout_stderr
+    raw_retention: disabled

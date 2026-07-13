@@ -1,0 +1,105 @@
+# Project config example (ADR-004 canonical schema)
+version: 1
+
+project:
+  name: "my-saas-backend"
+  description: "Backend services for My SaaS product"
+  max_parent_depth: 10
+  default_task_kind: task
+
+resources:
+  git_repos:
+    - id: backend
+      name: backend-api
+      uri: "https://github.com/myorg/backend.git"
+    - id: frontend
+      name: frontend-app
+      uri: "https://github.com/myorg/frontend.git"
+
+worktrees:
+  $ref: worktree.yaml
+
+workflows:
+  paths:
+    - workflows/*.yaml
+  default_for_kind:
+    task: coding-agent
+
+runner_profiles:
+  $ref: runner.yaml
+
+cli_profiles:
+  kilo:
+    $ref: cli-kilo.yaml
+  opencode:
+    $ref: cli-opencode.yaml
+
+agent_role_templates:
+  coder:
+    path: agent-roles/coder.md
+  reviewer:
+    path: agent-roles/reviewer.md
+
+agent_profiles:
+  kilo-coder:
+    cli_profile: kilo
+    runner_profile: tmux-local
+    role_template: coder
+    default_mode: interactive
+    model: "anthropic/claude-sonnet-4-5"
+    permissions:
+      child_task_create: draft
+      child_session_spawn: approval_required
+      task_status_update: propose
+      artifact_upload: allow
+    secret_refs:
+      - secret://project/GITHUB_TOKEN
+    result_collector: agent-result-file
+
+  opencode-coder:
+    cli_profile: opencode
+    runner_profile: shell-local
+    role_template: coder
+    default_mode: autonomous
+    model: "anthropic/claude-sonnet-4-5"
+    native_agent: build
+    permissions:
+      child_task_create: draft
+      child_session_spawn: approval_required
+      task_status_update: propose
+      artifact_upload: allow
+    result_collector: opencode-json-plus-result-file
+
+result_collectors:
+  agent-result-file:
+    type: result_file
+    path: "${session_state_dir}/result.json"
+    required_for_modes: [autonomous]
+    optional_for_modes: [interactive]
+    timeout_seconds: 30
+
+  opencode-json-plus-result-file:
+    type: chain
+    collectors:
+      - type: json_stdout
+        format: opencode_events
+        optional: true
+      - type: result_file
+        path: "${session_state_dir}/result.json"
+        required: false
+      - type: exit_code
+
+policy:
+  config:
+    reject_unknown_keys: true
+    reject_deprecated_keys: [tasks_branch, pipeline, watchdog]
+    reject_missing_collector_for_autonomous: true
+  mounts:
+    deny_full_home: true
+    deny_docker_socket: true
+  logs:
+    redact_known_secrets: true
+    retain_raw_logs: false
+  task_status:
+    success_default: review
+    allow_agent_done: false

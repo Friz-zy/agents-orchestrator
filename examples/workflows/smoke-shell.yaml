@@ -1,0 +1,11 @@
+id: smoke-shell
+version: "1"
+name: "Smoke Test - Shell"
+description: "One command step that echoes hello and succeeds"
+
+steps:
+  - id: greet
+    type: command
+    runner_ref: shell
+    name: "Greet"
+    command: echo "hello"

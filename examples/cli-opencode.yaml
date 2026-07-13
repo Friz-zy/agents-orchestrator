@@ -1,0 +1,18 @@
+# OpenCode CLI profile (ADR-004 canonical schema)
+kind: opencode
+binary: opencode
+argv:
+  - run
+  - --format
+  - json
+  - --dir
+  - "${worktree_path}"
+  - "${prompt_text}"
+flag_probe:
+  required: [run, --format, --dir]
+  optional: [--agent, --model, --attach]
+config_strategy:
+  mode: generated_config_dir
+  dir_env: OPENCODE_CONFIG_DIR
+  content_env: OPENCODE_CONFIG_CONTENT
+  output_subdir: generated-config/opencode

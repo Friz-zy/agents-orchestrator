@@ -11,6 +11,9 @@
 # Test binary, built with `go test -c`
 *.test
 
+# Local project binary
+agents
+
 # Code coverage profiles and other test artifacts
 *.out
 coverage.*
@@ -23,6 +26,9 @@ profile.cov
 # Go workspace file
 go.work
 go.work.sum
+
+# Local Go temp directory for noexec /tmp environments
+.gotmp/
 
 # env file
 .env
