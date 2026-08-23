@@ -4,7 +4,7 @@
 Статус: **Accepted**
 Связанные документы: `plans/005-execution-control-plane-recovery.md` (нормативный источник, §3.2, Phase 0 §5), `docs/adr/006-clean-architecture-boundaries.md`, `docs/adr/008-security-threat-model.md`
 
-> **Примечание по трассируемости.** Принят в рамках canonical plan 005 и заменяет configuration/data-directory контракты ADR-001–005 (включая ADR-004 project configuration и ADR-005 project namespace filesystem layout) для всех новых работ. ADR-001–005 и `plans/004-*` — только исторический контекст. Checkpoint `ff6319b` — archival divergence без migration path: миграция конфигов/схемы из черновика не выполняется.
+> **Примечание по трассируемости.** Принят в рамках canonical plan 005 и заменяет configuration/data-directory контракты ADR-001–005 (включая ADR-004 project configuration и ADR-005 project namespace filesystem layout) для всех новых работ. ADR-001–005 и `plans/004-*` — только исторический контекст. Checkpoint `23c5c66` — archival divergence без migration path: миграция конфигов/схемы из черновика не выполняется.
 
 ---
 
@@ -56,7 +56,7 @@ Plan 005 Phase 0 §5 закрепляет новую v1 config schema в clean-r
 - **CI-verified commands only.** Активные документы могут обещать только команды, проверенные в CI. `init -> validate` в fresh isolated HOME — это acceptance-критерий Phase 0; прочие команды должны быть либо CI-проверены, либо явно помечены как запланированные/непроверенные.
 - **No plaintext secrets in config.** Config и JSON representation не содержат plaintext secret values; хранятся и передаются только `SecretRef` (см. ADR-008).
 - **No Phase-5-only features.** v1 config contract не описывает Docker/Scion/Kubernetes runners, workflow DAG, MCP gateway, AI provider proxy, schedules, OIDC/SSO/RBAC или PM integration. Эти возможности — явные deferrals (plan 005 §8).
-- **Clean break / no migration.** Контракт не описывает перенос конфигов из ADR-004/005 или checkpoint `ff6319b`. Совпадение ключей — совпадение идей, не совместимость.
+- **Clean break / no migration.** Контракт не описывает перенос конфигов из ADR-004/005 или checkpoint `23c5c66`. Совпадение ключей — совпадение идей, не совместимость.
 
 ---
 

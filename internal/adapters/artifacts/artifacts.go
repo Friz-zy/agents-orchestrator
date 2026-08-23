@@ -99,11 +99,13 @@ func safeSessionID(id domain.ID) bool {
 }
 
 func cleanRelative(path string) (string, error) {
-	if strings.TrimSpace(path) == "" || filepath.IsAbs(path) {
+	// Validate the CLEANED form, not the raw input: inputs like " /" are not
+	// absolute but Clean collapses them to blank paths (fuzz regression).
+	if filepath.IsAbs(path) {
 		return "", fmt.Errorf("artifact: allowlist path must be a non-empty relative path")
 	}
 	clean := filepath.Clean(path)
-	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+	if strings.TrimSpace(clean) == "" || clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("artifact: allowlist path escapes worktree")
 	}
 	return filepath.ToSlash(clean), nil

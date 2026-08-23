@@ -4,9 +4,9 @@
 Статус: canonical implementation plan  
 Заменяет: ADR 001–005, `plans/001-implementation-plan.md` и `plans/004-*` для всех новых работ
 
-Этот план фиксирует clean break: checkpoint `ff6319b` остаётся архивным черновиком и документирует дивергенцию от целевой архитектуры. Миграция, compatibility layer и перенос данных/контрактов из этого черновика или заменённых ADR/планов не выполняются.
+Этот план фиксирует clean break: checkpoint `23c5c66` остаётся архивным черновиком и документирует дивергенцию от целевой архитектуры. Миграция, compatibility layer и перенос данных/контрактов из этого черновика или заменённых ADR/планов не выполняются.
 
-Примечание по трассируемости: ADR 001–005, plan 004 и checkpoint `ff6319b` являются только историческими источниками контекста; единственным нормативным источником для новых требований, реализации и acceptance evidence является этот plan 005.
+Примечание по трассируемости: ADR 001–005, plan 004 и checkpoint `23c5c66` являются только историческими источниками контекста; единственным нормативным источником для новых требований, реализации и acceptance evidence является этот plan 005.
 
 ## 1. Решение И Границы
 
@@ -252,7 +252,7 @@ Exit criteria:
 - Getting-started is generated from, or tested against, the same fresh-environment smoke scenario.
 - ADR status is explicit: proposed, accepted, superseded or historical.
 - Each capability has a requirement ID, implementation owner/package, acceptance test and operational limitation.
-- Примечание по трассируемости должно ссылаться на supersession ADR 001–005 и plan 004, а checkpoint `ff6319b` обозначать как archival divergence без migration path.
+- Примечание по трассируемости должно ссылаться на supersession ADR 001–005 и plan 004, а checkpoint `23c5c66` обозначать как archival divergence без migration path.
 - Claims such as "isolated", "immutable" and "redacted" must state their boundary and known limitations.
 
 ## 8. Explicit Deferrals

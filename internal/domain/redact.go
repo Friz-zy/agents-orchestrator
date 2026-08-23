@@ -139,33 +139,51 @@ func (s *Redactor) consume(b byte) {
 	}
 }
 
+// flush releases redacted bytes from the look-behind buffer. Streaming rule:
+// every known-secret occurrence is replaced atomically with the marker, and at
+// most the last `keep` bytes are retained for a possible match completing in
+// future writes. The earlier implementation picked a release offset with a
+// single ascending scan and a shrinking cut, which could leave a complete
+// occurrence straddling two emissions partially unreplaced (fuzz regression:
+// an 8-byte run around a 4-byte secret leaked 4 consecutive secret bytes).
 func (s *Redactor) flush(closing bool) []byte {
 	if closing {
 		out := s.clean(s.tail)
 		s.tail = nil
 		return out
 	}
-	if len(s.tail) <= s.keep {
-		return nil
-	}
-	cut := len(s.tail) - s.keep
-	for _, variant := range s.variants {
-		for from := 0; ; {
-			at := bytes.Index(s.tail[from:], variant)
+	var out []byte
+	for {
+		bestS, bestLen := -1, 0
+		for _, variant := range s.variants {
+			at := bytes.Index(s.tail, variant)
 			if at < 0 {
-				break
+				continue
 			}
-			at += from
-			if at < cut && at+len(variant) > cut {
-				cut = at
+			if bestS < 0 || at < bestS || (at == bestS && len(variant) > bestLen) {
+				bestS, bestLen = at, len(variant)
 			}
-			from = at + 1
 		}
+		if bestS >= 0 {
+			out = append(out, s.clean(s.tail[:bestS])...)
+			s.matched = true
+			out = append(out, redactionMarkerBytes...)
+			s.tail = append(s.tail[:0], s.tail[bestS+bestLen:]...)
+			continue
+		}
+		if len(s.tail) <= s.keep {
+			return out
+		}
+		cut := len(s.tail) - s.keep
+		out = append(out, s.clean(s.tail[:cut])...)
+		s.tail = append(s.tail[:0], s.tail[cut:]...)
+		return out
 	}
-	out := s.clean(s.tail[:cut])
-	s.tail = append(s.tail[:0], s.tail[cut:]...)
-	return out
 }
+
+// redactionMarkerBytes mirrors the replacement literal used by clean.
+var redactionMarkerBytes = []byte("[REDACTED]")
+
 func (s *Redactor) clean(in []byte) []byte {
 	for _, variant := range s.variants {
 		if bytes.Contains(in, variant) {

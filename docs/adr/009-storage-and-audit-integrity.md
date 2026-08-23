@@ -4,7 +4,7 @@
 Статус: **Accepted**
 Связанные документы: `plans/005-execution-control-plane-recovery.md` (нормативный источник, §3.2, §4.3), `docs/adr/006-clean-architecture-boundaries.md`, `docs/adr/007-domain-and-state-model.md`, `docs/adr/008-security-threat-model.md`
 
-> **Примечание по трассируемости.** Принят в рамках canonical plan 005 и заменяет storage/audit-контракты ADR-001–005 (включая ADR-003 SQLite-схему) для всех новых работ. ADR-001–005 и `plans/004-*` — только исторический контекст. Checkpoint `ff6319b` — archival divergence без migration path: миграция данных/схемы из черновика не выполняется.
+> **Примечание по трассируемости.** Принят в рамках canonical plan 005 и заменяет storage/audit-контракты ADR-001–005 (включая ADR-003 SQLite-схему) для всех новых работ. ADR-001–005 и `plans/004-*` — только исторический контекст. Checkpoint `23c5c66` — archival divergence без migration path: миграция данных/схемы из черновика не выполняется.
 
 ---
 
@@ -45,7 +45,7 @@ Hash chain может обнаружить офлайн-модификацию, 
 - **«Immutable» snapshot.** Snapshot неизменяем как запись в БД в рамках session. Граница — содержимое поля записи; она не гарантирует неизменности исходных файлов ресурса в worktree после старта session.
 - **Insert-only audit.** Гарантия insert-only обеспечивается на двух уровнях: application (нет публичного API delete/update) и database (триггеры/ограничения). Гарантия не распространяется на прямое административное вмешательство в файл БД в обход приложения.
 - **Transaction atomicity.** «Сбой откатывает оба» — гарантия уровня database transaction для state mutation + audit event. Это не гарантирует атомарности между БД и side-effect файлами runner (логи/artifacts) — те записываются через log/artifact store с собственной redaction-guarantee.
-- **Clean break / no migration.** Контракт не описывает перенос данных из прежней схемы ADR-003 или checkpoint `ff6319b`. Для unreleased state начинается fresh schema.
+- **Clean break / no migration.** Контракт не описывает перенос данных из прежней схемы ADR-003 или checkpoint `23c5c66`. Для unreleased state начинается fresh schema.
 - **Single-node.** Восстановление при старте и integrity verification — локальные операции одного процесса. Multi-instance coordination и remote audit replication — deferral.
 
 ---

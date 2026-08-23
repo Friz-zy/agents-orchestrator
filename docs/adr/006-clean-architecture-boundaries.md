@@ -4,7 +4,7 @@
 Статус: **Accepted**
 Связанные документы: `plans/005-execution-control-plane-recovery.md` (нормативный источник, §3.1), `docs/adr/007-domain-and-state-model.md`, `docs/adr/008-security-threat-model.md`, `docs/adr/009-storage-and-audit-integrity.md`, `docs/adr/010-configuration-and-data-directory-v1.md`
 
-> **Примечание по трассируемости.** Этот ADR принят в рамках canonical plan 005 и заменяет архитектурные части ADR-001–005 для всех новых работ. ADR-001–005 и `plans/004-*` являются только историческими источниками контекста. Checkpoint `ff6319b` — archival divergence без migration path: миграция, compatibility layer и перенос данных/контрактов из черновика не выполняются.
+> **Примечание по трассируемости.** Этот ADR принят в рамках canonical plan 005 и заменяет архитектурные части ADR-001–005 для всех новых работ. ADR-001–005 и `plans/004-*` являются только историческими источниками контекста. Checkpoint `23c5c66` — archival divergence без migration path: миграция, compatibility layer и перенос данных/контрактов из черновика не выполняются.
 
 ---
 
@@ -52,7 +52,7 @@ Transactional state store + append-only audit ledger
 ## Boundaries And Limitations
 
 - **Single-node.** MVP работает одним процессом на одной машине. Distribution, remote workers и multi-instance coordination не проектируются в этом контракте.
-- **Clean break / no migration.** Контракт не описывает перенос данных из checkpoint `ff6319b` или заменённых ADR. Любое совпадение с прежним кодом — совпадение идей, не совместимость.
+- **Clean break / no migration.** Контракт не описывает перенос данных из checkpoint `23c5c66` или заменённых ADR. Любое совпадение с прежним кодом — совпадение идей, не совместимость.
 - **SQLite authority.** Structured state, optimistic versions, approvals и audit живут в SQLite (см. ADR-009). Filesystem — только immutable/redacted логи, private runtime state и artifacts под настроенным `data_dir`.
 - **No bypass.** Термин «адаптер не может обойти доменную валидацию» означает: ни один мутатор состояния записи БД или файла artefact/log не минует слой `application` и инварианты `domain`. Контракт соблюдается кодом; гарантируется тестами переходов (Phase 1) и security-regression тестами (см. ADR-008).
 - **Phase scope.** HTTP adapter (`agents serve`, SSE, WebSocket terminal) относится к Phase 4 и не входит в Phase 0 contract freeze. В Phase 0 CLI — единственный транспорт поверх application use cases.

@@ -77,12 +77,27 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
 - Acceptance: `agents serve --data-dir X` работает; `make ci` включает
   исполнение основного потока; README-вызовы проходят без изменений.
 
-### Фаза 2 — Fuzz-цели (G3)
+### Фаза 2 — Fuzz-цели (G3) — выполнена
 
-- Добавить нативные Go fuzz-цели с seed corpus: строгий decode YAML конфига,
-  канонизация путей (pathcanon), redaction/preview декодирование логов.
-- Короткий fuzz-прогон (-fuzztime) выполняется вручную как часть security
-  gate; в CI добавляется только seed-корпус (детерминированно, быстро).
+- Нативные Go fuzz-цели с seed corpus: `FuzzDecodeYAMLStrict` (config v1),
+  `FuzzCanonicalLocalURI` (pathcanon), `FuzzRedactKnownSecrets` /
+  `FuzzStreamingRedactorChunks` (domain redaction), `FuzzCleanRelative`
+  (artifacts allowlist).
+- Результаты фаззинга (реальные находки):
+  - **Утечка в streaming redactor (исправлена):** одиночный восходящий проход
+    с уменьшающимся release-offset в `flush` мог эммитить часть полного
+    совпадения как обычный текст (8-байтовый прогон вокруг 4-байтового секрета
+    давал 4 подряд байта секрета). `flush` переписан на жадную семантику:
+    раннее совпадение → маркер, удержание ≤ keep; corpus-регрессии сохранены в
+    testdata/fuzz.
+  - **`cleanRelative` принимал пробельный путь** (`" /"` → `" "`): валидация
+    перенесена после `filepath.Clean`; регрессионный unit-тест добавлен.
+  - Методика верификации redaction-инварианта: маркеры заменяются на
+    байт-сентинел, отсутствующий во входных данных, чтобы исключить
+    сфабрикованные совпадения на стыках фрагментов.
+- Короткие live-fuzz прогоны (-fuzztime) выполняются вручную как часть
+  security gate; seed-corpus исполняется в CI как обычные тесты.
+- Future hardening (не блокер): минимальная длина секрета на границе vault.Put.
 
 ### Фаза 3 — Vault CLI (P1-1)
 

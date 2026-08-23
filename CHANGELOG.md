@@ -10,7 +10,7 @@ plane. Dates are based on the canonical implementation plan
   boundaries, domain/state model, security threat model, storage/audit
   integrity, and configuration/data-directory v1.
 - **Clean break**: all legacy packages, configs, schemas, examples, and ADRs
-  001–005 superseded. Archival checkpoint: `ff6319b`.
+  001–005 superseded. Archival checkpoint: `23c5c66`.
 - **v1 config schema**: single typed YAML contract with strict decode,
   business-rule validation, legacy-key rejection, and reflection-generated JSON
   Schema. Example config generated and validated before write.
@@ -127,3 +127,16 @@ plane. Dates are based on the canonical implementation plan
   predecessor immutability, config legacy-key rejection, config insecure-default
   rejection.
 - All tests pass under `-race`.
+
+## Native Fuzz Targets
+
+- Go native fuzzers with seed corpus for the plan 005 §6 surfaces:
+  strict config decoding (`config/v1`), path canonicalization (`pathcanon`),
+  artifact allowlist path validation (`artifacts`), and secret redaction
+  (`domain`) — batch and chunked streaming variants.
+- Fixed a streaming-redactor flush defect found by fuzzing: a complete known-
+  secret occurrence could straddle two emissions and leak part of its bytes as
+  plain text; flush now replaces every occurrence atomically and retains at
+  most `keep` bytes. Regression corpora are locked under `testdata/fuzz`.
+- Fixed `cleanRelative` accepting inputs that collapse to blank paths after
+  cleaning; validation now runs on the cleaned form.

@@ -4,7 +4,7 @@
 Статус: **Accepted**
 Связанные документы: `plans/005-execution-control-plane-recovery.md` (нормативный источник, §4.1–4.2, §6), `docs/adr/006-clean-architecture-boundaries.md`, `docs/adr/009-storage-and-audit-integrity.md`
 
-> **Примечание по трассируемости.** Принят в рамках canonical plan 005 и заменяет security-контракты ADR-001–005 для всех новых работ. ADR-001–005 и `plans/004-*` — только исторический контекст. Checkpoint `ff6319b` — archival divergence без migration path.
+> **Примечание по трассируемости.** Принят в рамках canonical plan 005 и заменяет security-контракты ADR-001–005 для всех новых работ. ADR-001–005 и `plans/004-*` — только исторический контекст. Checkpoint `23c5c66` — archival divergence без migration path.
 
 ---
 

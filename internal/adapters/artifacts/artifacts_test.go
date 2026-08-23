@@ -107,3 +107,30 @@ func TestCollectNeverFollowsSymlinkSwap(t *testing.T) {
 		}
 	}
 }
+
+// TestCleanRelativeRejectsBlankAndWhitespacePaths locks the fuzz regression:
+// inputs that Clean collapses to blank paths (" /") must be rejected instead
+// of accepted as a whitespace-only relative path.
+func TestCleanRelativeRejectsBlankAndWhitespacePaths(t *testing.T) {
+	rejected := []string{"", " ", "  ", "\t", " /", "/ ", ".", "..", "/abs", "../../escape"}
+	for _, path := range rejected {
+		if got, err := cleanRelative(path); err == nil {
+			t.Fatalf("cleanRelative(%q) unexpectedly accepted as %q", path, got)
+		}
+	}
+	accepted := map[string]string{
+		"file.txt":          "file.txt",
+		"sub/dir/file.txt":  "sub/dir/file.txt",
+		"./a/./b/../c.txt":  "a/c.txt",
+		"a..b/trace..1.log": "a..b/trace..1.log",
+	}
+	for input, want := range accepted {
+		got, err := cleanRelative(input)
+		if err != nil {
+			t.Fatalf("cleanRelative(%q): %v", input, err)
+		}
+		if got != want {
+			t.Fatalf("cleanRelative(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
