@@ -1,0 +1,120 @@
+# Agents Orchestrator — OpenAPI v1 (Phase 0 contract only)
+#
+# This document is a contract/spec artifact derived from application commands
+# (ADR-010). HTTP transport is NOT implemented in Phase 0; `agents serve` is a
+# Phase-4 deferral. The endpoints below describe the intended v1 surface so
+# that the CLI and the future HTTP adapter exercise identical use cases.
+#
+# Phase 0 implemented commands: agents init, agents config validate.
+# Future phases add task, session, approval, artifact, audit endpoints.
+openapi: 3.0.3
+
+info:
+  title: Agents Orchestrator API
+  version: 1.0.0
+  description: |
+    Self-hosted, single-node execution control plane (plan 005).
+
+    Phase 0 scope: configuration initialization and validation only.
+    No HTTP server is started; this document is a forward contract.
+  license:
+    name: MPL-2.0
+
+servers:
+  - url: http://localhost:9191/api/v1
+    description: Single-node local server (Phase 4; not implemented in Phase 0)
+
+paths:
+  /health:
+    get:
+      summary: Health check
+      description: Phase 4 deferral. Returns service liveness.
+      responses:
+        "200":
+          description: Service is alive
+
+  /config/init:
+    post:
+      summary: Initialize data directory and config
+      description: |
+        Wraps the same `InitDataDir` application use case as `agents init`.
+        Creates the secure data-dir layout, key material, and example config.
+        The generated config is validated in-process before being committed.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/InitRequest"
+      responses:
+        "200":
+          description: Initialization succeeded
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InitResponse"
+        "500":
+          description: Initialization failed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+  /config/validate:
+    post:
+      summary: Validate configuration
+      description: |
+        Wraps the same `ValidateConfig` application use case as
+        `agents config validate`. Validates the YAML config and its JSON
+        representation against the generated JSON Schema in-process.
+      responses:
+        "200":
+          description: Configuration is valid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ValidateResponse"
+        "422":
+          description: Configuration is invalid
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+
+components:
+  schemas:
+    InitRequest:
+      type: object
+      properties:
+        data_dir:
+          type: string
+          description: Optional override for the data directory.
+
+    InitResponse:
+      type: object
+      required: [data_dir, config_path, key_path]
+      properties:
+        data_dir:
+          type: string
+        config_path:
+          type: string
+        key_path:
+          type: string
+          description: Restrictive key file (0600).
+
+    ValidateResponse:
+      type: object
+      required: [valid, config_path]
+      properties:
+        valid:
+          type: boolean
+        config_path:
+          type: string
+
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: Redacted error message (no secrets).

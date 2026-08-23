@@ -1,51 +1,85 @@
 GOTMPDIR ?= $(CURDIR)/.gotmp
 BINARY ?= agents
 CMD ?= ./cmd/agents
+SCHEMA_ARTIFACT ?= docs/schema/config.v1.json
 
-.PHONY: help tmp tidy fmt vet lint test test-race build run status clean
+# Non-mutating check targets: fmt-check, vet, test, test-integration, race, smoke.
+# The "fmt" target (which writes) is intentionally excluded from CI checks.
+.PHONY: help tmp tidy fmt fmt-check vet test test-unit test-integration race smoke schema schema-check build clean
 
 help:
-	@printf '%s\n' 'Available targets:'
-	@printf '%s\n' '  make tidy       - tidy Go modules'
-	@printf '%s\n' '  make fmt        - format Go code'
-	@printf '%s\n' '  make vet        - run go vet'
-	@printf '%s\n' '  make lint       - run golangci-lint (if installed)'
-	@printf '%s\n' '  make test       - run tests'
-	@printf '%s\n' '  make test-race  - run tests with race detector'
-	@printf '%s\n' '  make build      - build ./agents binary'
-	@printf '%s\n' '  make run        - run CLI, pass ARGS="..."'
-	@printf '%s\n' '  make status     - run agents status'
-	@printf '%s\n' '  make clean      - remove build/temp artifacts'
+	@printf '%s\n' 'Non-mutating checks (CI-safe):'
+	@printf '%s\n' '  make fmt-check       - verify gofmt (does not modify files)'
+	@printf '%s\n' '  make vet             - run go vet'
+	@printf '%s\n' '  make test-unit       - run unit tests'
+	@printf '%s\n' '  make test-integration - run integration tests'
+	@printf '%s\n' '  make race            - run tests with race detector'
+	@printf '%s\n' '  make smoke           - build binary and run init->validate in a temp dir'
+	@printf '%s\n' '  make schema-check    - verify generated JSON schema artifact is up to date'
+	@printf '%s\n' '  make ci              - run all CI checks'
+	@printf '%s\n' ''
+	@printf '%s\n' 'Mutating targets (not in CI):'
+	@printf '%s\n' '  make tidy            - go mod tidy'
+	@printf '%s\n' '  make fmt             - format Go code (writes files)'
+	@printf '%s\n' '  make schema          - regenerate JSON schema artifact'
+	@printf '%s\n' '  make build           - build ./agents binary'
 
 tmp:
 	mkdir -p "$(GOTMPDIR)"
 
+# --- Mutating (not part of CI) ---
+
 tidy: tmp
 	GOTMPDIR="$(GOTMPDIR)" go mod tidy
 
-fmt:
+fmt: tmp
 	gofmt -w cmd internal
 
-vet: tmp
-	GOTMPDIR="$(GOTMPDIR)" go vet ./...
-
-lint:
-	golangci-lint run ./... || echo 'golangci-lint not installed; skipping'
-
-test: tmp
-	GOTMPDIR="$(GOTMPDIR)" go test ./...
-
-test-race: tmp
-	GOTMPDIR="$(GOTMPDIR)" go test -race ./...
+schema: tmp
+	GOTMPDIR="$(GOTMPDIR)" go run "$(CMD)" schema-gen > "$(SCHEMA_ARTIFACT)"
 
 build: tmp
 	GOTMPDIR="$(GOTMPDIR)" go build -o "$(BINARY)" "$(CMD)"
 
-run: tmp
-	GOTMPDIR="$(GOTMPDIR)" go run "$(CMD)" $(ARGS)
+# --- Non-mutating checks (CI) ---
 
-status: tmp
-	GOTMPDIR="$(GOTMPDIR)" go run "$(CMD)" status
+fmt-check: tmp
+	@unformatted=$$(gofmt -l cmd internal); \
+	if [ -n "$$unformatted" ]; then \
+		echo "Files need gofmt:"; echo "$$unformatted"; exit 1; \
+	fi
+
+vet: tmp
+	GOTMPDIR="$(GOTMPDIR)" go vet ./...
+
+test-unit: tmp
+	GOTMPDIR="$(GOTMPDIR)" go test ./internal/...
+
+test-integration: tmp
+	GOTMPDIR="$(GOTMPDIR)" go test -run 'Init|Validate|Integration|Smoke' ./...
+
+race: tmp
+	GOTMPDIR="$(GOTMPDIR)" go test -race ./...
+
+schema-check: tmp
+	@current=$$(GOTMPDIR="$(GOTMPDIR)" go run "$(CMD)" schema-gen); \
+	on_disk=$$(cat "$(SCHEMA_ARTIFACT)" 2>/dev/null || echo ""); \
+	if [ "$$current" != "$$on_disk" ]; then \
+		echo "JSON schema artifact is out of date. Run: make schema"; exit 1; \
+	fi
+
+# Smoke: build the binary and run init->validate in a hermetic temp dir.
+smoke: tmp
+	GOTMPDIR="$(GOTMPDIR)" go build -o "$(BINARY)" "$(CMD)"; \
+	tmpdir=$$(mktemp -d); \
+	trap 'rm -rf $$tmpdir' EXIT; \
+	echo "=== Smoke: init -> validate (data dir: $$tmpdir/data) ==="; \
+	./"$(BINARY)" init --data-dir "$$tmpdir/data" || exit 1; \
+	./"$(BINARY)" config validate --data-dir "$$tmpdir/data" || exit 1; \
+	echo "=== Smoke: PASS ==="
+
+ci: fmt-check vet test-unit test-integration race schema-check smoke
+	@echo "=== All CI checks passed ==="
 
 clean:
 	rm -rf "$(GOTMPDIR)" "$(BINARY)"

@@ -1,0 +1,76 @@
+package v1
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+// legacyKeys are superseded config keys (ADR-004/005, checkpoint ff6319b).
+// They produce a clear rejection rather than a generic unknown-field error.
+var legacyKeys = map[string]string{
+	"tasks_branch":   "superseded by SQLite/audit state only (plan 005)",
+	"pipeline":       "superseded; workflow DAG is a Phase-5 deferral",
+	"watchdog":       "superseded by reconciler/liveness supervision",
+	"approvals":      "v1 uses singular noun: agents approval (not approvals)",
+	"agent_profiles": "superseded by runner/node config (ADR-010)",
+	"cli_profiles":   "superseded by runner/node config (ADR-010)",
+	"worktree":       "superseded; worktree provisioning is a Phase-2 concern",
+}
+
+// Validate checks the decoded Config against v1 business rules. It assumes the
+// YAML has already passed strict decode (DecodeYAMLStrict).
+func Validate(cfg Config) error {
+	if cfg.Version != Version {
+		return fmt.Errorf("version must be %d, got %d", Version, cfg.Version)
+	}
+
+	if err := validateNode(cfg.Node); err != nil {
+		return fmt.Errorf("node: %w", err)
+	}
+	if err := validateRunner(cfg.Runner); err != nil {
+		return fmt.Errorf("runner: %w", err)
+	}
+	return nil
+}
+
+func validateNode(n NodeConfig) error {
+	if n.Operator != "local" {
+		return fmt.Errorf("operator %q is not supported in Phase 0; only \"local\" (single-user); multi-user OIDC/RBAC is deferred", n.Operator)
+	}
+	return nil
+}
+
+func validateRunner(r RunnerConfig) error {
+	switch r.Type {
+	case "shell", "tmux":
+	default:
+		return fmt.Errorf("type %q is not supported; only local shell and tmux are available; docker/k8s/scion are deferred", r.Type)
+	}
+
+	if strings.TrimSpace(r.Timeout) == "" {
+		return fmt.Errorf("timeout is required")
+	}
+	if _, err := time.ParseDuration(r.Timeout); err != nil {
+		return fmt.Errorf("timeout %q is not a valid Go duration: %w", r.Timeout, err)
+	}
+	return nil
+}
+
+// CheckLegacyKeys scans raw YAML top-level keys for superseded entries and
+// returns a descriptive error. This gives a clearer message than the generic
+// strict-decode unknown-field error for well-known legacy keys.
+func CheckLegacyKeys(raw []byte) error {
+	var topLevel map[string]any
+	if err := yaml.Unmarshal(raw, &topLevel); err != nil {
+		return fmt.Errorf("parse for legacy key check: %w", err)
+	}
+	for key := range topLevel {
+		if reason, ok := legacyKeys[key]; ok {
+			return fmt.Errorf("legacy key %q is not supported: %s", key, reason)
+		}
+	}
+	return nil
+}

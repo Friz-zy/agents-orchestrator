@@ -1,5 +1,0 @@
-# import config
-packagefile context=/vscode/.cache/go-build/b2/b27e3097810357aa48abb0c35cc314b8dbb98da78cc01c3055e44790731cbffb-d
-packagefile github.com/rzv/agents-orchestrator/internal/execution=/vscode/.cache/go-build/d0/d07b693c2d6a0340216cf2c136d42c4dfb3145087ee535cb20a1114e376cb895-d
-packagefile testing=/vscode/.cache/go-build/7f/7f8488bde15f5da614dbac890c96af58f71458db044cc1cc9228a431cd124ae6-d
-packagefile github.com/rzv/agents-orchestrator/internal/storage/sqlite=/vscode/.cache/go-build/0f/0fbcc46de56f70d7d9f032717b6511e2f4c06f053380dcb05abe15c49fdfa5aa-d

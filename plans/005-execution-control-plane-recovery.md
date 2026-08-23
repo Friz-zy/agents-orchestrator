@@ -2,7 +2,11 @@
 
 Дата: 2026-07-13  
 Статус: canonical implementation plan  
-Заменяет: `plans/001-implementation-plan.md` для всех новых работ
+Заменяет: ADR 001–005, `plans/001-implementation-plan.md` и `plans/004-*` для всех новых работ
+
+Этот план фиксирует clean break: checkpoint `ff6319b` остаётся архивным черновиком и документирует дивергенцию от целевой архитектуры. Миграция, compatibility layer и перенос данных/контрактов из этого черновика или заменённых ADR/планов не выполняются.
+
+Примечание по трассируемости: ADR 001–005, plan 004 и checkpoint `ff6319b` являются только историческими источниками контекста; единственным нормативным источником для новых требований, реализации и acceptance evidence является этот plan 005.
 
 ## 1. Решение И Границы
 
@@ -18,7 +22,7 @@ MVP считается готовым только когда один испо�
 
 1. `agents init` создаёт валидный data directory, database, key material и example config.
 2. `agents task create` создаёт durable work item.
-3. `agents session start <task>` проверяет policy, создаёт immutable execution snapshot, isolated worktree и запускает shell либо tmux runner.
+3. `agents session start <task_id>` проверяет policy, создаёт immutable execution snapshot, isolated worktree и запускает shell либо tmux runner.
 4. Секреты передаются только по scoped reference; known values redact-ятся до persistence и display.
 5. Session status, logs, artifacts, approvals и audit переживают restart процесса.
 6. `agents session logs`, cancel, retry и approval commands используют те же service APIs, что будущий HTTP transport.
@@ -67,6 +71,8 @@ Transactional state store + append-only audit ledger
 - `AuditEvent`: immutable security-relevant fact, linked to project, task/session and actor.
 - `SecretRef`: reference only; resolved just before runner launch.
 
+Model delta относительно заменённых материалов: удалить `Plan` и `TaskLink`, состояние `backlog` у `Task` и состояние `waiting_for_input` у `Session`; ввести состояния `created` и `waiting_approval` у `Session`. Это новая v1-модель без миграции или compatibility mapping.
+
 Do not implement generic DAG/workflow entities in the first vertical slice. A session profile may have a small ordered lifecycle: provision, launch, collect, complete, cleanup. General workflows are a later extension after this lifecycle is reliable.
 
 ### 3.4 State Machines
@@ -83,13 +89,13 @@ triage -> ready -> running -> review -> done
 Session:
 
 ```text
-created -> waiting_approval -> queued -> starting -> running
-                                     |              |
-                                     v              v
-                                  canceled   succeeded | failed | timed_out | canceled
+created -> waiting_approval -> queued -> starting -> running -> succeeded | failed | timed_out
+                                      |          |          |
+                                      +----------+-----------> canceled
 ```
 
 - A protected session cannot move from `waiting_approval` to `queued` before an authorized approval decision.
+- `canceled` — terminal session state; в частности, отмена до запуска выполняет переход `queued -> canceled`.
 - A terminal session never mutates task state implicitly except through an explicit application policy, recorded in audit.
 - Retry creates a new session attempt referencing its predecessor; no logs, result or audit record are overwritten.
 
@@ -133,15 +139,16 @@ Raw log retention is out of scope for MVP. If added later, it must require expli
 ### Phase 0: Contract Freeze And Repository Cleanup
 
 1. Write ADRs for clean architecture, state model, security threat model, storage/audit integrity and config schema.
-2. Define one versioned YAML schema and JSON schema; generate `init` config from that schema and validate it in-process before writing.
-3. Define stable CLI contract and minimal HTTP OpenAPI contract from application commands.
-4. Identify old packages, obsolete docs, schemas and commands; remove them or mark them historical. Do not run both models in parallel.
+2. Закрепить новую v1 config schema как единственный config contract. Генерировать YAML- и JSON-schema validation artifacts из неё; `agents init` генерирует YAML config, а `agents validate` валидирует этот YAML и JSON representation in-process до записи/принятия конфигурации.
+3. Define stable CLI contract, включая единственное существительное `approval`: `agents approval list|show|approve|reject|feedback`. Phase 0 OpenAPI — только contract/spec document, производный от application commands; HTTP transport не реализуется до Phase 4.
+4. Извлечь из legacy config только тестовые scenarios, затем явно удалить legacy root config implementation в `internal/config/` (исключая новую clean-room `internal/config/v1`) и `internal/config/v2`; новая non-legacy `internal/config/v1` остаётся единственным каноническим v1 config contract, а не compatibility layer. Identify old packages, obsolete docs, schemas and commands и удалить их или пометить historical. Do not run both models in parallel or migrate legacy configs/contracts.
 5. Add a CI quality baseline: formatting, vet, unit, integration and race tests with executable temporary directory.
 
 Exit criteria:
 
-- A single canonical plan, schema and CLI vocabulary exist.
+- A single canonical plan, pinned v1 schema and CLI vocabulary exist; plural CLI noun `approvals` is absent.
 - `init -> validate` succeeds in a fresh isolated HOME.
+- Fresh `init` YAML и его JSON representation проходят generated schema validation; legacy root config implementation в `internal/config/` (кроме clean-room canonical `internal/config/v1`) и `internal/config/v2` отсутствуют после извлечения scenarios; `internal/config/v1` остаётся единственным v1 config contract, не compatibility layer.
 - No document promises a feature not present in the accepted phase.
 
 ### Phase 1: New Core And Durable Store
@@ -245,6 +252,7 @@ Exit criteria:
 - Getting-started is generated from, or tested against, the same fresh-environment smoke scenario.
 - ADR status is explicit: proposed, accepted, superseded or historical.
 - Each capability has a requirement ID, implementation owner/package, acceptance test and operational limitation.
+- Примечание по трассируемости должно ссылаться на supersession ADR 001–005 и plan 004, а checkpoint `ff6319b` обозначать как archival divergence без migration path.
 - Claims such as "isolated", "immutable" and "redacted" must state their boundary and known limitations.
 
 ## 8. Explicit Deferrals

@@ -30,6 +30,11 @@ go.work.sum
 # Local Go temp directory for noexec /tmp environments
 .gotmp/
 
+# Stale build/test artifact directories (clean-slate rebuild)
+.gotest/
+.tmp-test/
+.tmp/
+
 # env file
 .env
 

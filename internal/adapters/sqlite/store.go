@@ -1,0 +1,607 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"time"
+
+	"github.com/rzv/agents-orchestrator/internal/domain"
+	"github.com/rzv/agents-orchestrator/internal/ports"
+
+	_ "modernc.org/sqlite" // pure-Go SQLite driver
+)
+
+// Compile-time interface checks: the Store and its tx handle satisfy the ports.
+var (
+	_ ports.Store = (*Store)(nil)
+	_ ports.Tx    = (*txn)(nil)
+)
+
+// Store is the SQLite-backed ports.Store (ADR-009).
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens (or creates) the SQLite database at path and applies migrations.
+// The connection uses WAL journaling, immediate transactions (so writers
+// acquire the reserved lock upfront — required for the audit hash chain to be
+// race-free under concurrency), a busy timeout, and enforced foreign keys.
+func Open(ctx context.Context, path string) (*Store, error) {
+	dsn := buildDSN(path)
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: open %s: %w", path, err)
+	}
+	// A modest pool is fine; _txlock=immediate serializes write transactions,
+	// and reads use autocommit. Cap concurrency for the embedded single-node
+	// case to keep lock contention bounded.
+	db.SetMaxOpenConns(8)
+	if err := db.PingContext(ctx); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("sqlite: ping %s: %w", path, err)
+	}
+	s := &Store{db: db}
+	if err := s.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// buildDSN constructs the modernc.org/sqlite data-source name with pragmatic
+// pragmas. Pragma values are URL-encoded where needed.
+func buildDSN(path string) string {
+	q := url.Values{}
+	q.Add("_txlock", "immediate")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "journal_mode(WAL)")
+	q.Add("_pragma", "synchronous(NORMAL)")
+	return "file:" + path + "?" + q.Encode()
+}
+
+// Close releases the database handle.
+func (s *Store) Close() error {
+	if s.db == nil {
+		return nil
+	}
+	return s.db.Close()
+}
+
+// DB exposes the underlying *sql.DB for advanced/inspection use by tests.
+func (s *Store) DB() *sql.DB { return s.db }
+
+// Atomic runs fn inside a single database transaction. Because the connection
+// uses _txlock=immediate, BEGIN acquires the reserved lock upfront: the
+// read-last-hash → compute-hash → insert sequence in AppendAudit is safe under
+// concurrency. If fn returns an error, both the state mutation and any appended
+// audit event are rolled back (ADR-009 §Audit Integrity).
+func (s *Store) Atomic(ctx context.Context, fn func(tx ports.Tx) error) error {
+	dbtx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("sqlite: begin tx: %w", err)
+	}
+	tx := &txn{db: dbtx}
+	defer func() {
+		if p := recover(); p != nil {
+			_ = dbtx.Rollback()
+			panic(p)
+		}
+	}()
+	if err := fn(tx); err != nil {
+		_ = dbtx.Rollback()
+		return err
+	}
+	if err := dbtx.Commit(); err != nil {
+		return fmt.Errorf("sqlite: commit tx: %w", err)
+	}
+	return nil
+}
+
+// txn is the transactional handle bound to a *sql.Tx. It implements ports.Tx.
+type txn struct {
+	db *sql.Tx
+}
+
+// ---- Reader (non-tx on Store, tx-scoped on txn) ----
+
+// GetProject loads a project by id.
+func (s *Store) GetProject(ctx context.Context, id domain.ID) (domain.Project, error) {
+	return getProjectRow(ctx, s.db, id)
+}
+
+// GetTask loads a task by id.
+func (s *Store) GetTask(ctx context.Context, id domain.ID) (domain.Task, error) {
+	return getTaskRow(ctx, s.db, id)
+}
+
+// GetSession loads a session by id.
+func (s *Store) GetSession(ctx context.Context, id domain.ID) (domain.Session, error) {
+	return getSessionRow(ctx, s.db, id)
+}
+
+// GetResource loads a resource by id.
+func (s *Store) GetResource(ctx context.Context, id domain.ID) (domain.Resource, error) {
+	return getResourceRow(ctx, s.db, id)
+}
+
+// ListResources returns all resources for a project.
+func (s *Store) ListResources(ctx context.Context, projectID domain.ID) ([]domain.Resource, error) {
+	return listResourcesQuery(ctx, s.db, projectID)
+}
+
+// GetSnapshot loads the execution snapshot for a session.
+func (s *Store) GetSnapshot(ctx context.Context, sessionID domain.ID) (domain.ExecutionSnapshot, error) {
+	return getSnapshotRow(ctx, s.db, sessionID)
+}
+func (s *Store) GetApproval(ctx context.Context, id domain.ID) (domain.Approval, error) {
+	return getApprovalRow(ctx, s.db, id)
+}
+func (s *Store) GetPendingApprovalForSession(ctx context.Context, sessionID domain.ID) (domain.Approval, error) {
+	return getPendingApprovalForSession(ctx, s.db, sessionID)
+}
+func (s *Store) ListApprovals(ctx context.Context, sessionID domain.ID) ([]domain.Approval, error) {
+	return listApprovals(ctx, s.db, sessionID)
+}
+func (s *Store) ListArtifacts(ctx context.Context, sessionID domain.ID) ([]domain.Artifact, error) {
+	return listArtifacts(ctx, s.db, sessionID)
+}
+func (s *Store) ListActiveSessions(ctx context.Context) ([]domain.Session, error) {
+	return listActiveSessions(ctx, s.db)
+}
+
+// tx-scoped reads delegate to the same row helpers over the tx handle.
+func (t *txn) GetProject(ctx context.Context, id domain.ID) (domain.Project, error) {
+	return getProjectRow(ctx, t.db, id)
+}
+func (t *txn) GetTask(ctx context.Context, id domain.ID) (domain.Task, error) {
+	return getTaskRow(ctx, t.db, id)
+}
+func (t *txn) GetSession(ctx context.Context, id domain.ID) (domain.Session, error) {
+	return getSessionRow(ctx, t.db, id)
+}
+func (t *txn) GetResource(ctx context.Context, id domain.ID) (domain.Resource, error) {
+	return getResourceRow(ctx, t.db, id)
+}
+func (t *txn) ListResources(ctx context.Context, projectID domain.ID) ([]domain.Resource, error) {
+	return listResourcesQuery(ctx, t.db, projectID)
+}
+func (t *txn) GetSnapshot(ctx context.Context, sessionID domain.ID) (domain.ExecutionSnapshot, error) {
+	return getSnapshotRow(ctx, t.db, sessionID)
+}
+func (t *txn) GetApproval(ctx context.Context, id domain.ID) (domain.Approval, error) {
+	return getApprovalRow(ctx, t.db, id)
+}
+func (t *txn) GetPendingApprovalForSession(ctx context.Context, sessionID domain.ID) (domain.Approval, error) {
+	return getPendingApprovalForSession(ctx, t.db, sessionID)
+}
+func (t *txn) ListApprovals(ctx context.Context, sessionID domain.ID) ([]domain.Approval, error) {
+	return listApprovals(ctx, t.db, sessionID)
+}
+func (t *txn) ListArtifacts(ctx context.Context, sessionID domain.ID) ([]domain.Artifact, error) {
+	return listArtifacts(ctx, t.db, sessionID)
+}
+func (t *txn) ListActiveSessions(ctx context.Context) ([]domain.Session, error) {
+	return listActiveSessions(ctx, t.db)
+}
+
+// ---- StateWriter (tx-scoped) ----
+
+func (t *txn) CreateProject(ctx context.Context, p domain.Project) error {
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO projects (id, name, description, created_by, created_at, updated_at, version)
+VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		string(p.ID), p.Name, p.Description, p.CreatedBy,
+		p.CreatedAt.Format(time.RFC3339Nano), p.UpdatedAt.Format(time.RFC3339Nano), p.Version)
+	if err != nil {
+		return mapExecErr(err, "project")
+	}
+	return nil
+}
+
+func (t *txn) CreateResource(ctx context.Context, r domain.Resource) error {
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO resources (id, project_id, type, name, uri, created_at, version)
+VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		string(r.ID), string(r.ProjectID), string(r.Type), r.Name, r.URI,
+		r.CreatedAt.Format(time.RFC3339Nano), r.Version)
+	if err != nil {
+		return mapExecErr(err, "resource")
+	}
+	return nil
+}
+
+func (t *txn) CreateTask(ctx context.Context, task domain.Task) error {
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO tasks (id, project_id, title, description, status, created_by, created_at, updated_at, version)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(task.ID), string(task.ProjectID), task.Title, task.Description,
+		string(task.Status), task.CreatedBy,
+		task.CreatedAt.Format(time.RFC3339Nano), task.UpdatedAt.Format(time.RFC3339Nano), task.Version)
+	if err != nil {
+		return mapExecErr(err, "task")
+	}
+	return nil
+}
+
+// UpdateTaskStatus performs a compare-and-set update. It succeeds only when the
+// stored version equals fromVersion, atomically advancing it; otherwise it
+// returns ports.ErrVersionConflict (no lost update).
+func (t *txn) UpdateTaskStatus(ctx context.Context, id domain.ID, fromVersion int, to domain.TaskStatus, now time.Time) error {
+	res, err := t.db.ExecContext(ctx, `
+UPDATE tasks SET status = ?, updated_at = ?, version = version + 1
+WHERE id = ? AND version = ?`,
+		string(to), now.Format(time.RFC3339Nano), string(id), fromVersion)
+	if err != nil {
+		return fmt.Errorf("sqlite: update task status: %w", err)
+	}
+	return checkCAS(ctx, t.db, res, "task", id)
+}
+
+func (t *txn) CreateSession(ctx context.Context, sess domain.Session) error {
+	var pred any
+	if sess.PredecessorID != nil {
+		pred = string(*sess.PredecessorID)
+	}
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO sessions (id, task_id, project_id, runner_type, status, predecessor_id, created_by, created_at, updated_at, version)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(sess.ID), string(sess.TaskID), string(sess.ProjectID), string(sess.RunnerType),
+		string(sess.Status), pred, sess.CreatedBy,
+		sess.CreatedAt.Format(time.RFC3339Nano), sess.UpdatedAt.Format(time.RFC3339Nano), sess.Version)
+	if err != nil {
+		return mapExecErr(err, "session")
+	}
+	return nil
+}
+
+// UpdateSessionStatus performs a compare-and-set update on session status.
+func (t *txn) UpdateSessionStatus(ctx context.Context, id domain.ID, fromVersion int, to domain.SessionStatus, now time.Time) error {
+	res, err := t.db.ExecContext(ctx, `
+UPDATE sessions SET status = ?, updated_at = ?, version = version + 1
+WHERE id = ? AND version = ?`,
+		string(to), now.Format(time.RFC3339Nano), string(id), fromVersion)
+	if err != nil {
+		return fmt.Errorf("sqlite: update session status: %w", err)
+	}
+	return checkCAS(ctx, t.db, res, "session", id)
+}
+
+func (t *txn) SetSessionRuntime(ctx context.Context, id domain.ID, fromVersion int, runtime domain.SessionRuntime, now time.Time) error {
+	res, err := t.db.ExecContext(ctx, `UPDATE sessions SET runtime_pid=?, runtime_pgid=?, runtime_identity=?, worktree_path=?, runtime_session=?, updated_at=?, version=version+1 WHERE id=? AND version=?`, runtime.PID, runtime.ProcessGroup, runtime.ProcessIdentity, runtime.WorktreePath, runtime.RunnerSession, now.Format(time.RFC3339Nano), string(id), fromVersion)
+	if err != nil {
+		return fmt.Errorf("sqlite: set session runtime: %w", err)
+	}
+	return checkCAS(ctx, t.db, res, "session", id)
+}
+
+func (t *txn) ClearSessionRuntime(ctx context.Context, id domain.ID, fromVersion int, now time.Time) error {
+	res, err := t.db.ExecContext(ctx, `UPDATE sessions SET runtime_pid=0, runtime_pgid=0, runtime_identity='', worktree_path='', runtime_session='', updated_at=?, version=version+1 WHERE id=? AND version=?`, now.Format(time.RFC3339Nano), string(id), fromVersion)
+	if err != nil {
+		return fmt.Errorf("sqlite: clear session runtime: %w", err)
+	}
+	return checkCAS(ctx, t.db, res, "session", id)
+}
+
+func (t *txn) CreateSnapshot(ctx context.Context, snap domain.ExecutionSnapshot) error {
+	refs, err := json.Marshal(snap.SecretRefs)
+	if err != nil {
+		return fmt.Errorf("sqlite: marshal secret refs: %w", err)
+	}
+	command, err := json.Marshal(snap.Command)
+	if err != nil {
+		return fmt.Errorf("sqlite: marshal command argv: %w", err)
+	}
+	env, err := json.Marshal(snap.Environment)
+	if err != nil {
+		return fmt.Errorf("sqlite: marshal environment names: %w", err)
+	}
+	artifacts, err := json.Marshal(snap.ArtifactPaths)
+	if err != nil {
+		return fmt.Errorf("sqlite: marshal artifact paths: %w", err)
+	}
+	_, err = t.db.ExecContext(ctx, `
+INSERT INTO snapshots (id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(snap.ID), string(snap.SessionID), string(snap.RunnerType),
+		snap.ResourceRef, string(refs), string(command), string(env), snap.BaseRef, snap.Branch, snap.Policy, string(artifacts), snap.CreatedAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return mapExecErr(err, "snapshot")
+	}
+	return nil
+}
+
+func (t *txn) CreateApproval(ctx context.Context, a domain.Approval) error {
+	var taskID, sessID, decidedAt any
+	if a.TaskID != nil {
+		taskID = string(*a.TaskID)
+	}
+	if a.SessionID != nil {
+		sessID = string(*a.SessionID)
+	}
+	if a.DecidedAt != nil {
+		decidedAt = a.DecidedAt.Format(time.RFC3339Nano)
+	}
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO approvals (id, task_id, session_id, status, actor, comment, created_at, decided_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(a.ID), taskID, sessID, string(a.Status), a.Actor, a.Comment,
+		a.CreatedAt.Format(time.RFC3339Nano), decidedAt)
+	if err != nil {
+		return mapExecErr(err, "approval")
+	}
+	return nil
+}
+
+func (t *txn) UpdateApproval(ctx context.Context, id domain.ID, to domain.ApprovalStatus, actor, comment string, decidedAt time.Time) error {
+	res, err := t.db.ExecContext(ctx, `UPDATE approvals SET status=?, actor=?, comment=?, decided_at=? WHERE id=? AND status='pending'`, string(to), actor, comment, decidedAt.Format(time.RFC3339Nano), string(id))
+	if err != nil {
+		return fmt.Errorf("sqlite: update approval: %w", err)
+	}
+	return checkCAS(ctx, t.db, res, "approval", id)
+}
+
+func (t *txn) CreateArtifact(ctx context.Context, a domain.Artifact) error {
+	_, err := t.db.ExecContext(ctx, `INSERT INTO artifacts (id, session_id, name, path_or_uri, size_bytes, sha256, preview, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, string(a.ID), string(a.SessionID), a.Name, a.PathOrURI, a.SizeBytes, a.SHA256, a.Preview, a.CreatedAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return mapExecErr(err, "artifact")
+	}
+	return nil
+}
+
+// checkCAS translates a CAS Exec result into a ports error. If zero rows were
+// affected, it distinguishes "not found" from "stale version" by checking row
+// existence so callers get ErrNotFound vs ErrVersionConflict appropriately.
+func checkCAS(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, res sql.Result, entity string, id domain.ID) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("sqlite: %s cas rows affected: %w", entity, err)
+	}
+	if n > 0 {
+		return nil
+	}
+	// Distinguish not-found from stale-version.
+	var dummy int
+	switch err := q.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT 1 FROM %ss WHERE id = ?`, entity), string(id)).Scan(&dummy); {
+	case errors.Is(err, sql.ErrNoRows):
+		return ports.ErrNotFound
+	case err != nil:
+		return fmt.Errorf("sqlite: %s existence check: %w", entity, err)
+	default:
+		// Row exists but version did not match: a concurrent writer won.
+		return ports.ErrVersionConflict
+	}
+}
+
+// mapExecErr converts a driver error (e.g. UNIQUE/FK violation) into a clearer
+// wrapped error without leaking secret material.
+func mapExecErr(err error, entity string) error {
+	return fmt.Errorf("sqlite: insert %s: %w", entity, err)
+}
+
+// ---- row helpers (shared by Store and txn) ----
+
+type queryer interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
+}
+
+func getProjectRow(ctx context.Context, q queryer, id domain.ID) (domain.Project, error) {
+	var p domain.Project
+	var createdAt, updatedAt string
+	err := q.QueryRowContext(ctx, `
+SELECT id, name, description, created_by, created_at, updated_at, version
+FROM projects WHERE id = ?`, string(id)).
+		Scan(&p.ID, &p.Name, &p.Description, &p.CreatedBy, &createdAt, &updatedAt, &p.Version)
+	if err != nil {
+		return domain.Project{}, mapQueryErr(err, "project")
+	}
+	p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	p.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
+	return p, nil
+}
+
+func getTaskRow(ctx context.Context, q queryer, id domain.ID) (domain.Task, error) {
+	var t domain.Task
+	var createdAt, updatedAt string
+	err := q.QueryRowContext(ctx, `
+SELECT id, project_id, title, description, status, created_by, created_at, updated_at, version
+FROM tasks WHERE id = ?`, string(id)).
+		Scan(&t.ID, &t.ProjectID, &t.Title, &t.Description, &t.Status, &t.CreatedBy,
+			&createdAt, &updatedAt, &t.Version)
+	if err != nil {
+		return domain.Task{}, mapQueryErr(err, "task")
+	}
+	t.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	t.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
+	return t, nil
+}
+
+func getSessionRow(ctx context.Context, q queryer, id domain.ID) (domain.Session, error) {
+	var s domain.Session
+	var predecessor sql.NullString
+	var createdAt, updatedAt string
+	var pid, pgid int
+	var identity, worktree, runnerSession string
+	err := q.QueryRowContext(ctx, `
+	  	SELECT id, task_id, project_id, runner_type, status, predecessor_id, created_by, created_at, updated_at, version, runtime_pid, runtime_pgid, runtime_identity, worktree_path, runtime_session
+FROM sessions WHERE id = ?`, string(id)).
+		Scan(&s.ID, &s.TaskID, &s.ProjectID, &s.RunnerType, &s.Status, &predecessor,
+			&s.CreatedBy, &createdAt, &updatedAt, &s.Version, &pid, &pgid, &identity, &worktree, &runnerSession)
+	if err != nil {
+		return domain.Session{}, mapQueryErr(err, "session")
+	}
+	if predecessor.Valid && predecessor.String != "" {
+		pid := domain.ID(predecessor.String)
+		s.PredecessorID = &pid
+	}
+	s.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	s.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
+	if pid > 0 || pgid > 0 || worktree != "" || runnerSession != "" {
+		s.Runtime = &domain.SessionRuntime{PID: pid, ProcessGroup: pgid, ProcessIdentity: identity, WorktreePath: worktree, RunnerSession: runnerSession}
+	}
+	return s, nil
+}
+
+func listActiveSessions(ctx context.Context, q queryer) ([]domain.Session, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM sessions WHERE status IN ('starting','running') ORDER BY created_at`)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list active sessions: %w", err)
+	}
+	defer rows.Close()
+	var sessions []domain.Session
+	for rows.Next() {
+		var id domain.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("sqlite: scan active session: %w", err)
+		}
+		s, err := getSessionRow(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, s)
+	}
+	return sessions, rows.Err()
+}
+
+func getResourceRow(ctx context.Context, q queryer, id domain.ID) (domain.Resource, error) {
+	var r domain.Resource
+	var createdAt string
+	err := q.QueryRowContext(ctx, `
+SELECT id, project_id, type, name, uri, created_at, version
+FROM resources WHERE id = ?`, string(id)).
+		Scan(&r.ID, &r.ProjectID, &r.Type, &r.Name, &r.URI, &createdAt, &r.Version)
+	if err != nil {
+		return domain.Resource{}, mapQueryErr(err, "resource")
+	}
+	r.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	return r, nil
+}
+
+func listResourcesQuery(ctx context.Context, q queryer, projectID domain.ID) ([]domain.Resource, error) {
+	rows, err := q.QueryContext(ctx, `
+SELECT id, project_id, type, name, uri, created_at, version
+FROM resources WHERE project_id = ? ORDER BY created_at ASC`, string(projectID))
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list resources: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.Resource
+	for rows.Next() {
+		var r domain.Resource
+		var createdAt string
+		if err := rows.Scan(&r.ID, &r.ProjectID, &r.Type, &r.Name, &r.URI, &createdAt, &r.Version); err != nil {
+			return nil, fmt.Errorf("sqlite: scan resource: %w", err)
+		}
+		r.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func getSnapshotRow(ctx context.Context, q queryer, sessionID domain.ID) (domain.ExecutionSnapshot, error) {
+	var snap domain.ExecutionSnapshot
+	var refs, command, environment, artifactPaths string
+	var createdAt string
+	err := q.QueryRowContext(ctx, `
+SELECT id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, created_at
+FROM snapshots WHERE session_id = ?`, string(sessionID)).
+		Scan(&snap.ID, &snap.SessionID, &snap.RunnerType, &snap.ResourceRef, &refs, &command, &environment, &snap.BaseRef, &snap.Branch, &snap.Policy, &artifactPaths, &createdAt)
+	if err != nil {
+		return domain.ExecutionSnapshot{}, mapQueryErr(err, "snapshot")
+	}
+	if refs != "" {
+		_ = json.Unmarshal([]byte(refs), &snap.SecretRefs)
+	}
+	_ = json.Unmarshal([]byte(command), &snap.Command)
+	_ = json.Unmarshal([]byte(environment), &snap.Environment)
+	_ = json.Unmarshal([]byte(artifactPaths), &snap.ArtifactPaths)
+	snap.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	return snap, nil
+}
+
+func getApprovalRow(ctx context.Context, q queryer, id domain.ID) (domain.Approval, error) {
+	return scanApproval(q.QueryRowContext(ctx, `SELECT id, task_id, session_id, status, actor, comment, created_at, decided_at FROM approvals WHERE id=?`, string(id)))
+}
+
+func getPendingApprovalForSession(ctx context.Context, q queryer, sessionID domain.ID) (domain.Approval, error) {
+	return scanApproval(q.QueryRowContext(ctx, `SELECT id, task_id, session_id, status, actor, comment, created_at, decided_at FROM approvals WHERE session_id=? AND status='pending' ORDER BY created_at DESC LIMIT 1`, string(sessionID)))
+}
+
+func scanApproval(row *sql.Row) (domain.Approval, error) {
+	var a domain.Approval
+	var taskID, sessionID, decidedAt sql.NullString
+	var createdAt string
+	if err := row.Scan(&a.ID, &taskID, &sessionID, &a.Status, &a.Actor, &a.Comment, &createdAt, &decidedAt); err != nil {
+		return domain.Approval{}, mapQueryErr(err, "approval")
+	}
+	a.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	if taskID.Valid {
+		v := domain.ID(taskID.String)
+		a.TaskID = &v
+	}
+	if sessionID.Valid {
+		v := domain.ID(sessionID.String)
+		a.SessionID = &v
+	}
+	if decidedAt.Valid {
+		v, _ := time.Parse(time.RFC3339Nano, decidedAt.String)
+		a.DecidedAt = &v
+	}
+	return a, nil
+}
+
+func listApprovals(ctx context.Context, q queryer, sessionID domain.ID) ([]domain.Approval, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id FROM approvals WHERE session_id=? ORDER BY created_at`, string(sessionID))
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list approvals: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.Approval
+	for rows.Next() {
+		var id domain.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		a, err := getApprovalRow(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func listArtifacts(ctx context.Context, q queryer, sessionID domain.ID) ([]domain.Artifact, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id, session_id, name, path_or_uri, size_bytes, sha256, preview, created_at FROM artifacts WHERE session_id=? ORDER BY created_at`, string(sessionID))
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list artifacts: %w", err)
+	}
+	defer rows.Close()
+	var out []domain.Artifact
+	for rows.Next() {
+		var a domain.Artifact
+		var createdAt string
+		if err := rows.Scan(&a.ID, &a.SessionID, &a.Name, &a.PathOrURI, &a.SizeBytes, &a.SHA256, &a.Preview, &createdAt); err != nil {
+			return nil, fmt.Errorf("sqlite: scan artifact: %w", err)
+		}
+		a.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// mapQueryErr converts a scan error into ports.ErrNotFound when appropriate.
+func mapQueryErr(err error, entity string) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return ports.ErrNotFound
+	}
+	return fmt.Errorf("sqlite: read %s: %w", entity, err)
+}

@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+# Phase 0 quality baseline: fmt-check, vet, unit, integration, race, smoke.
+# All checks are non-mutating and hermetic (executable temporary directory).
+jobs:
+  check:
+    name: fmt-check / vet / unit / integration / race / smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Create GOTMPDIR
+        run: mkdir -p .gotmp
+
+      - name: Tmux preflight
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes tmux
+          tmux -V
+
+      - name: Format check (non-mutating)
+        run: make fmt-check
+
+      - name: Vet
+        run: make vet
+
+      - name: Unit tests
+        run: make test-unit
+
+      - name: Integration tests
+        run: make test-integration
+
+      - name: Race detector
+        run: make race
+
+      - name: Schema artifact check
+        run: make schema-check
+
+      - name: Smoke (init -> validate)
+        run: make smoke

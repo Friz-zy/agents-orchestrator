@@ -1,0 +1,221 @@
+// Package bootstrap performs explicit dependency composition (ADR-006). There
+// is no package-global state and no implicit $HOME path outside bootstrap
+// configuration. All data_dir resolution happens here.
+package bootstrap
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/rzv/agents-orchestrator/internal/adapters/artifacts"
+	"github.com/rzv/agents-orchestrator/internal/adapters/datadir"
+	"github.com/rzv/agents-orchestrator/internal/adapters/idgen"
+	"github.com/rzv/agents-orchestrator/internal/adapters/logstore"
+	"github.com/rzv/agents-orchestrator/internal/adapters/pathcanon"
+	"github.com/rzv/agents-orchestrator/internal/adapters/shell"
+	"github.com/rzv/agents-orchestrator/internal/adapters/sqlite"
+	"github.com/rzv/agents-orchestrator/internal/adapters/tmux"
+	"github.com/rzv/agents-orchestrator/internal/adapters/vault"
+	"github.com/rzv/agents-orchestrator/internal/adapters/worktree"
+	"github.com/rzv/agents-orchestrator/internal/application"
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
+	"github.com/rzv/agents-orchestrator/internal/ports"
+)
+
+// EnvDataDir is the environment variable that overrides the data directory.
+// When unset, bootstrap defaults to <user-home>/.agents.
+const EnvDataDir = "AGENTS_DATA_DIR"
+
+// Container holds the composed Phase-0 use cases and their adapters. The SQLite
+// store and Phase-1 use cases are opened on demand via Open (the init/validate
+// commands do not need a database).
+type Container struct {
+	DataDir  *datadir.Manager
+	Init     *application.InitDataDir
+	Validate *application.ValidateConfig
+
+	store *sqlite.Store
+	phase *Phase1
+}
+
+// Options configures bootstrap resolution.
+type Options struct {
+	// DataDir explicitly overrides the data directory. If empty, the
+	// AGENTS_DATA_DIR environment variable is consulted, then <home>/.agents.
+	DataDir string
+}
+
+// New resolves the data directory and composes the Phase-0 dependency graph.
+func New(opts Options) (*Container, error) {
+	root, err := resolveDataDir(opts.DataDir)
+	if err != nil {
+		return nil, err
+	}
+	dd := datadir.New(root)
+	return &Container{
+		DataDir:  dd,
+		Init:     application.NewInitDataDir(dd, dd),
+		Validate: application.NewValidateConfig(dd),
+	}, nil
+}
+
+// Phase1 holds the SQLite-backed durable store and the Phase-1 application use
+// cases composed over it. CLI commands for project/task/session/audit operate
+// exclusively through these use cases (plan 005 §5 Phase 1).
+type Phase1 struct {
+	Store           *sqlite.Store
+	RegisterProject *application.RegisterProject
+	CreateTask      *application.CreateTask
+	TransitionTask  *application.TransitionTask
+	GetTask         *application.GetTask
+	CreateSession   *application.CreateSession
+	CancelSession   *application.CancelSession
+	RetrySession    *application.RetrySession
+	GetSession      *application.GetSession
+	ReadAudit       *application.ReadAudit
+	VerifyAudit     *application.VerifyAudit
+	StartSession    *application.StartSession
+	ReadLogs        *application.ReadLogs
+	Reconcile       *application.ReconcileSessions
+	DecideApproval  *application.DecideApproval
+	GetApproval     *application.GetApproval
+	ListApprovals   *application.ListApprovals
+	ListArtifacts   *application.ListArtifacts
+	AttachSession   *application.AttachSession
+}
+
+// Open ensures the data directory exists, opens the SQLite store (running
+// migrations) and composes the Phase-1 use cases. The returned Phase1 owns the
+// store; callers should defer Close. It is safe to call once per process.
+func (c *Container) Open(ctx context.Context) (*Phase1, error) {
+	if c.store != nil {
+		return c.phase, nil
+	}
+	cfg, err := c.readValidatedConfig(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.DataDir.Ensure(ctx); err != nil {
+		return nil, fmt.Errorf("bootstrap: ensure data dir: %w", err)
+	}
+	if err := c.DataDir.EnsureKeyFile(); err != nil {
+		return nil, fmt.Errorf("bootstrap: ensure vault key: %w", err)
+	}
+	store, err := sqlite.Open(ctx, c.DataDir.DBPath())
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap: open store: %w", err)
+	}
+	c.store = store
+	p1, err := c.phase1(cfg)
+	if err != nil {
+		_ = store.Close()
+		c.store = nil
+		return nil, err
+	}
+	if err := p1.VerifyAudit.Execute(ctx); err != nil {
+		_ = store.Close()
+		c.store = nil
+		return nil, fmt.Errorf("bootstrap: audit integrity failure: %w", err)
+	}
+	if err := p1.Reconcile.Execute(ctx); err != nil {
+		_ = store.Close()
+		c.store = nil
+		return nil, fmt.Errorf("bootstrap: reconcile sessions: %w", err)
+	}
+	c.phase = p1
+	return p1, nil
+}
+
+// readValidatedConfig reads the configuration once and applies the complete
+// validation pipeline before Phase-2 execution dependencies are composed.
+func (c *Container) readValidatedConfig(ctx context.Context) (v1.Config, error) {
+	raw, err := c.DataDir.ReadConfig(ctx)
+	if err != nil {
+		return v1.Config{}, fmt.Errorf("bootstrap: read config: %w", err)
+	}
+	if err := application.ValidateYAML(raw); err != nil {
+		return v1.Config{}, fmt.Errorf("bootstrap: validate config: %w", err)
+	}
+	cfg, err := v1.DecodeYAMLStrict(raw)
+	if err != nil {
+		return v1.Config{}, fmt.Errorf("bootstrap: decode validated config: %w", err)
+	}
+	return cfg, nil
+}
+
+// phase1 composes the use cases over the already-open store.
+func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
+	ids := idgen.NewGenerator()
+	clock := idgen.NewClock()
+	canon := pathcanon.New()
+	store := c.store
+	keyVault, err := vault.Open(c.DataDir.Root(), c.DataDir.KeyPath())
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap: open vault: %w", err)
+	}
+	timeout, err := time.ParseDuration(cfg.Runner.Timeout)
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap: parse validated runner timeout: %w", err)
+	}
+	var runner ports.Runner
+	switch cfg.Runner.Type {
+	case "shell":
+		runner = shell.New()
+	case "tmux":
+		runner = tmux.New()
+	default:
+		return nil, fmt.Errorf("bootstrap: validated runner type is unavailable")
+	}
+	attacher, _ := runner.(ports.TerminalAttacher)
+	p := &Phase1{
+		Store:           store,
+		RegisterProject: application.NewRegisterProject(store, ids, clock, canon),
+		CreateTask:      application.NewCreateTask(store, ids, clock),
+		TransitionTask:  application.NewTransitionTask(store, ids, clock),
+		GetTask:         application.NewGetTask(store),
+		CreateSession:   application.NewCreateSession(store, ids, clock),
+		CancelSession:   application.NewCancelSessionWithRunner(store, ids, clock, runner),
+		RetrySession:    application.NewRetrySession(store, ids, clock),
+		GetSession:      application.NewGetSession(store),
+		ReadAudit:       application.NewReadAudit(store),
+		VerifyAudit:     application.NewVerifyAudit(store),
+		StartSession:    application.NewStartSession(store, ids, clock, runner, worktree.New(c.DataDir.Root()), keyVault, logstore.New(c.DataDir.Root()), timeout, application.StartSessionOptions{ApprovalRequired: cfg.Policy.ApprovalRequired, Artifacts: artifacts.New(c.DataDir.Root())}),
+		ReadLogs:        application.NewReadLogs(logstore.New(c.DataDir.Root())),
+		Reconcile:       application.NewReconcileSessions(store, ids, clock, runner),
+		DecideApproval:  application.NewDecideApproval(store, ids, clock, application.LocalApprovalAuthorizer{}),
+		GetApproval:     application.NewGetApproval(store),
+		ListApprovals:   application.NewListApprovals(store),
+		ListArtifacts:   application.NewListArtifacts(store),
+		AttachSession:   application.NewAttachSession(store, attacher),
+	}
+	return p, nil
+}
+
+// resolveDataDir returns the absolute data directory. It checks, in order:
+//  1. an explicit override passed via Options
+//  2. the AGENTS_DATA_DIR environment variable
+//  3. <user-home>/.agents
+//
+// No implicit $HOME path is used outside this function (ADR-006).
+func resolveDataDir(override string) (string, error) {
+	dir := strings.TrimSpace(override)
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv(EnvDataDir))
+	}
+	if dir == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("resolve home dir for data dir: %w", err)
+		}
+		dir = filepath.Join(home, ".agents")
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", fmt.Errorf("resolve absolute data dir: %w", err)
+	}
+	return abs, nil
+}

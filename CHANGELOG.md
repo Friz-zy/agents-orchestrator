@@ -1,0 +1,129 @@
+# Changelog
+
+All notable completed features for the Agents Orchestrator execution control
+plane. Dates are based on the canonical implementation plan
+(`plans/005-execution-control-plane-recovery.md`).
+
+## Phase 0 — Contract Freeze and Repository Cleanup
+
+- **ADRs 006–010**: accepted architecture decisions for clean architecture
+  boundaries, domain/state model, security threat model, storage/audit
+  integrity, and configuration/data-directory v1.
+- **Clean break**: all legacy packages, configs, schemas, examples, and ADRs
+  001–005 superseded. Archival checkpoint: `ff6319b`.
+- **v1 config schema**: single typed YAML contract with strict decode,
+  business-rule validation, legacy-key rejection, and reflection-generated JSON
+  Schema. Example config generated and validated before write.
+- **CLI contracts**: `agents init`, `agents config validate`, `agents schema-gen`,
+  `agents version`. Singular `approval` noun. No legacy command aliases.
+- **OpenAPI v1 spec**: contract document only (no HTTP transport).
+- **CI baseline**: GitHub Actions with non-mutating fmt-check, vet, unit,
+  integration, race, schema-check, and hermetic init→validate smoke.
+- **Secure data directory**: 0700 directories, 0600 key file (32 bytes
+  crypto/rand), no implicit `$HOME` outside bootstrap.
+
+## Phase 1 — New Core and Durable Store
+
+- **Domain model**: Project, Task, Session, Approval, ExecutionSnapshot,
+  Artifact, AuditEvent, SecretRef. Immutable value objects with explicit
+  validation and version fields.
+- **State machines**: Task (triage→ready→running→review→done|blocked|canceled)
+  and Session (created→waiting_approval→queued→starting→running→
+  succeeded|failed|timed_out|canceled). Invalid transitions rejected by domain.
+- **SQLite store**: fresh schema (4 forward-only migrations), foreign keys, WAL,
+  busy timeout, immediate write transactions.
+- **Optimistic concurrency**: CAS updates via `WHERE id=? AND version=?`. Zero
+  affected rows → `ErrVersionConflict`. Proven by 10-way concurrent transition
+  tests (exactly 1 succeeds).
+- **Append-only audit ledger**: insert-only via `BEFORE UPDATE` and `BEFORE
+  DELETE` triggers. SHA-256 hash chain. Monotonic AUTOINCREMENT sequence.
+  Transactional coupling: state mutation + audit event commit or roll back
+  together.
+- **Audit integrity verification**: startup recomputes hash chain; mismatch
+  blocks execution.
+- **Application use cases**: RegisterProject (canonical URI), CreateTask,
+  TransitionTask, CreateSession, CancelSession, RetrySession, GetTask,
+  GetSession, ReadAudit, VerifyAudit.
+- **CLI commands**: `project register`, `task create/transition/get`,
+  `session cancel/retry/get`, `audit read`. All routed exclusively through
+  application use cases.
+
+## Phase 2 — Secure Local Execution Vertical Slice
+
+- **Shell runner**: argv-only execution (no shell string evaluation), separate
+  process group, timeout enforcement, process-group cancellation. Fixed
+  environment allowlist (PATH, LANG, LC_ALL); caller environment values rejected.
+  NUL bytes in argv rejected.
+- **Git worktree provisioner**: detached worktrees below owned data directory.
+  Canonical absolute repositories, branch/ref validation, containment check,
+  O_NOFOLLOW root descriptor, ownership marker. Cleanup on completion/cancel.
+- **AES-256-GCM vault**: encrypted secret storage with versioned key identifier.
+  Secrets resolved only after policy authorization and immediately before spawn.
+  Values injected only into child environment; never into worktree files.
+- **Keyed-fingerprint validation**: `ValidateNoSecretMaterial` uses HKDF-derived
+  HMAC fingerprints computed at `Put` time. Zero AEAD Open calls during
+  validation. Covers raw, base64, URL-safe base64, hex variants. Constant-time
+  comparison. Work limits (32 refs, 64 KiB candidates, 262 144 windows). Tamper
+  detection (manifest MAC). Missing metadata fails closed.
+- **Streaming redacted logs**: per-session redactor initialized before output
+  collection. ANSI-aware normalization (no secret reconstruction). Chunk-
+  boundary safe. Covers raw, base64, URL-base64, hex, multiline. Durable JSONL
+  with stream attribution and monotonic offsets.
+- **Restart reconciliation**: verifies process identity (not PID alone — uses
+  /proc start time). Every active session produces a durable audit outcome:
+  remains-running, failed (dead process), or completed (retained tmux pane).
+- **Application use cases**: StartSession, StartExisting, CancelSession,
+  RetrySession, GetSession, ReadLogs, ReconcileSessions.
+- **CLI commands**: `session start`, `session logs`.
+
+## Phase 3 — Approval, Artifacts, and Tmux
+
+- **Single-user approval gate**: protected sessions enter `waiting_approval` and
+  never spawn before an authorized `approved` decision. Rejected and feedback
+  decisions block launch. Approval-gated snapshots never persist known secrets
+  (fingerprint validation before snapshot/approval/audit creation).
+- **Retry with fresh approval**: retry of an approval-gated predecessor creates a
+  new pending approval; an earlier approval never authorizes a new attempt.
+- **Artifact collection**: canonical containment with explicit allowlist. Size
+  limit (10 MiB per file). Symlink-safe resolution using `O_NOFOLLOW` on every
+  path component including the worktree root. Redacted text preview (max 64 KiB).
+  Traversal, absolute paths, and symlink escapes rejected.
+- **Tmux runner**: async launch returns after durable running registration.
+  Non-blocking session discovery via `session get`. Local terminal attach via
+  `session attach`. Completion reconciliation for retained panes. Same
+  lifecycle/cancel/log/reconcile contract as shell runner.
+- **CLI commands**: `session attach`, `approval list/show/approve/reject/
+  feedback`, `artifact list`.
+
+## Phase 4 — Service Transport and Observability
+
+- **HTTP REST API**: thin adapter over application use cases. Loopback binding
+  by default (`127.0.0.1:9191`). Endpoints: health, readiness, projects, tasks,
+  sessions (start/get/cancel/retry/logs), approvals (get/decide), artifacts,
+  audit-events, metrics.
+- **SSE log streaming**: `Accept: text/event-stream` triggers Server-Sent Events
+  with resume cursor. Polls for new entries every 500ms. Falls back to JSON
+  snapshot without SSE header.
+- **Structured operational logging**: `log/slog` JSON handler. Logs method, path,
+  status, bytes, duration. Excludes prompts, secrets, and raw command
+  environment.
+- **Request safety**: unknown JSON fields rejected (`DisallowUnknownFields`).
+  Request body limit 1 MiB. Error responses use generic envelope — never expose
+  argv, environment, secret references, or vault diagnostics.
+- **Attach tokens**: short-lived (30s TTL), single-use, session-bound tokens for
+  future terminal WebSocket authorization. Token store implemented; WebSocket
+  transport itself is deferred.
+- **Metrics**: basic in-process counters (requests, errors, uptime) at
+  `/api/v1/metrics`.
+- **CLI command**: `agents serve`.
+
+## Security Regression Suite
+
+- 15 cross-phase integration tests covering: exhaustive Task/Session transition
+  matrices, CAS concurrent conflict (10 goroutines), audit hash-chain
+  verification + insert-only triggers, secret redaction variants (ANSI, chunk
+  boundary, encoded), shell argv-only/no-injection/timeout/NUL rejection, vault
+  fingerprint zero-decrypt proof, artifact path traversal rejection, retry
+  predecessor immutability, config legacy-key rejection, config insecure-default
+  rejection.
+- All tests pass under `-race`.

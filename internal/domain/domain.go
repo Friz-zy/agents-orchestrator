@@ -1,340 +1,54 @@
+// Package domain defines the v1 domain model: immutable types, state machines,
+// and invariants (ADR-006, ADR-007). The domain layer has no filesystem, SQL,
+// HTTP, or subprocess dependencies — it is pure transition and validation logic.
+//
+// Only the pure (non-filesystem) helpers of path/filepath are used here
+// (IsAbs/Clean) to validate that a local resource URI is canonical-absolute.
+// No path is ever read from disk inside this package.
+//
+// Model delta relative to superseded materials (ADR-007): Plan and TaskLink are
+// removed; Task state backlog and Session state waiting_for_input are removed;
+// Session states created and waiting_approval are introduced. This is a new
+// v1 model with no migration or compatibility mapping.
 package domain
 
-import "time"
-
-type TaskKind string
-
-const (
-	TaskKindIntake  TaskKind = "intake"
-	TaskKindEpic    TaskKind = "epic"
-	TaskKindStory   TaskKind = "story"
-	TaskKindTask    TaskKind = "task"
-	TaskKindSubtask TaskKind = "subtask"
+import (
+	"fmt"
+	"time"
 )
 
-func (k TaskKind) Valid() bool {
-	switch k {
-	case TaskKindIntake, TaskKindEpic, TaskKindStory, TaskKindTask, TaskKindSubtask:
-		return true
-	}
-	return false
-}
+// ID is a typed identifier for all domain entities.
+type ID string
 
+// TaskStatus represents the lifecycle state of a durable work item.
 type TaskStatus string
 
 const (
 	TaskStatusTriage   TaskStatus = "triage"
-	TaskStatusBacklog  TaskStatus = "backlog"
 	TaskStatusReady    TaskStatus = "ready"
 	TaskStatusRunning  TaskStatus = "running"
-	TaskStatusBlocked  TaskStatus = "blocked"
 	TaskStatusReview   TaskStatus = "review"
+	TaskStatusBlocked  TaskStatus = "blocked"
 	TaskStatusDone     TaskStatus = "done"
 	TaskStatusCanceled TaskStatus = "canceled"
 )
 
-func (s TaskStatus) Valid() bool {
-	switch s {
-	case TaskStatusTriage, TaskStatusBacklog, TaskStatusReady, TaskStatusRunning,
-		TaskStatusBlocked, TaskStatusReview, TaskStatusDone, TaskStatusCanceled:
-		return true
-	}
-	return false
-}
-
-func (s TaskStatus) IsTerminal() bool {
-	return s == TaskStatusDone || s == TaskStatusCanceled
-}
-
-var taskTransitions = map[TaskStatus][]TaskStatus{
-	TaskStatusTriage:  {TaskStatusBacklog, TaskStatusReady, TaskStatusCanceled},
-	TaskStatusBacklog: {TaskStatusReady, TaskStatusCanceled},
-	TaskStatusReady:   {TaskStatusRunning, TaskStatusCanceled},
-	TaskStatusRunning: {TaskStatusBlocked, TaskStatusReview, TaskStatusDone, TaskStatusCanceled},
-	TaskStatusBlocked: {TaskStatusReady, TaskStatusRunning, TaskStatusCanceled},
-	TaskStatusReview:  {TaskStatusRunning, TaskStatusDone, TaskStatusCanceled},
-}
-
-func (s TaskStatus) CanTransitionTo(target TaskStatus) bool {
-	allowed, ok := taskTransitions[s]
-	if !ok {
-		return false
-	}
-	for _, t := range allowed {
-		if t == target {
-			return true
-		}
-	}
-	return false
-}
-
-type TaskSource string
-
-const (
-	TaskSourceCLI     TaskSource = "cli"
-	TaskSourceAPI     TaskSource = "api"
-	TaskSourcePM      TaskSource = "pm"
-	TaskSourceAgent   TaskSource = "agent"
-	TaskSourceWebhook TaskSource = "webhook"
-)
-
-func (s TaskSource) Valid() bool {
-	switch s {
-	case TaskSourceCLI, TaskSourceAPI, TaskSourcePM, TaskSourceAgent, TaskSourceWebhook:
-		return true
-	}
-	return false
-}
-
-type TaskPriority string
-
-const (
-	TaskPriorityCritical TaskPriority = "critical"
-	TaskPriorityHigh     TaskPriority = "high"
-	TaskPriorityMedium   TaskPriority = "medium"
-	TaskPriorityLow      TaskPriority = "low"
-)
-
-func (p TaskPriority) Valid() bool {
-	switch p {
-	case TaskPriorityCritical, TaskPriorityHigh, TaskPriorityMedium, TaskPriorityLow:
-		return true
-	}
-	return false
-}
-
-type Task struct {
-	ID                 string     `json:"id"`
-	ProjectID          *string    `json:"project_id,omitempty"`
-	Kind               TaskKind   `json:"kind"`
-	Title              string     `json:"title"`
-	Description        string     `json:"description,omitempty"`
-	AcceptanceCriteria string     `json:"acceptance_criteria,omitempty"`
-	Status             TaskStatus `json:"status"`
-	ParentID           *string    `json:"parent_id,omitempty"`
-	Source             TaskSource `json:"source"`
-	OriginText         string     `json:"origin_text,omitempty"`
-	Priority           TaskPriority `json:"priority,omitempty"`
-	Labels             []string   `json:"labels,omitempty"`
-	Assignee           string     `json:"assignee,omitempty"`
-	CreatedBy          string     `json:"created_by"`
-	CreatedAt          time.Time  `json:"created_at"`
-	UpdatedAt          time.Time  `json:"updated_at"`
-}
-
-type TaskLinkType string
-
-const (
-	TaskLinkParent      TaskLinkType = "parent"
-	TaskLinkDependsOn   TaskLinkType = "depends_on"
-	TaskLinkRelated     TaskLinkType = "related"
-	TaskLinkBlocks      TaskLinkType = "blocks"
-	TaskLinkSpawnedFrom TaskLinkType = "spawned_from"
-	TaskLinkDuplicates  TaskLinkType = "duplicates"
-)
-
-func (t TaskLinkType) Valid() bool {
-	switch t {
-	case TaskLinkParent, TaskLinkDependsOn, TaskLinkRelated, TaskLinkBlocks, TaskLinkSpawnedFrom, TaskLinkDuplicates:
-		return true
-	}
-	return false
-}
-
-type TaskLink struct {
-	ID         string       `json:"id"`
-	FromTaskID string       `json:"from_task_id"`
-	ToTaskID   string       `json:"to_task_id"`
-	Type       TaskLinkType `json:"type"`
-	CreatedBy  string       `json:"created_by"`
-	CreatedAt  time.Time    `json:"created_at"`
-}
-
-type PlanStatus string
-
-const (
-	PlanStatusProposed   PlanStatus = "proposed"
-	PlanStatusAccepted   PlanStatus = "accepted"
-	PlanStatusRejected   PlanStatus = "rejected"
-	PlanStatusSuperseded PlanStatus = "superseded"
-)
-
-func (p PlanStatus) Valid() bool {
-	switch p {
-	case PlanStatusProposed, PlanStatusAccepted, PlanStatusRejected, PlanStatusSuperseded:
-		return true
-	}
-	return false
-}
-
-func (p PlanStatus) IsTerminal() bool {
-	return p == PlanStatusRejected || p == PlanStatusSuperseded
-}
-
-var planTransitions = map[PlanStatus][]PlanStatus{
-	PlanStatusProposed:   {PlanStatusAccepted, PlanStatusRejected, PlanStatusSuperseded},
-	PlanStatusAccepted:   {PlanStatusSuperseded},
-	PlanStatusRejected:   {PlanStatusSuperseded},
-	PlanStatusSuperseded: {},
-}
-
-func (s PlanStatus) CanTransitionTo(target PlanStatus) bool {
-	allowed, ok := planTransitions[s]
-	if !ok {
-		return false
-	}
-	for _, t := range allowed {
-		if t == target {
-			return true
-		}
-	}
-	return false
-}
-
-type Plan struct {
-	ID        string     `json:"id"`
-	ProjectID *string    `json:"project_id,omitempty"`
-	TaskID    string     `json:"task_id"`
-	Status    PlanStatus `json:"status"`
-	Items     []string   `json:"items,omitempty"`
-	CreatedBy string     `json:"created_by"`
-	CreatedAt time.Time  `json:"created_at"`
-}
-
-type SessionMode string
-
-const (
-	SessionModeInteractive SessionMode = "interactive"
-	SessionModeAutonomous  SessionMode = "autonomous"
-)
-
-func (m SessionMode) Valid() bool {
-	switch m {
-	case SessionModeInteractive, SessionModeAutonomous:
-		return true
-	}
-	return false
-}
-
+// SessionStatus represents the lifecycle state of one execution attempt.
 type SessionStatus string
 
 const (
+	SessionStatusCreated         SessionStatus = "created"
+	SessionStatusWaitingApproval SessionStatus = "waiting_approval"
 	SessionStatusQueued          SessionStatus = "queued"
 	SessionStatusStarting        SessionStatus = "starting"
 	SessionStatusRunning         SessionStatus = "running"
-	SessionStatusWaitingForInput SessionStatus = "waiting_for_input"
 	SessionStatusSucceeded       SessionStatus = "succeeded"
 	SessionStatusFailed          SessionStatus = "failed"
-	SessionStatusCanceled        SessionStatus = "canceled"
 	SessionStatusTimedOut        SessionStatus = "timed_out"
+	SessionStatusCanceled        SessionStatus = "canceled"
 )
 
-func (s SessionStatus) Valid() bool {
-	switch s {
-	case SessionStatusQueued, SessionStatusStarting, SessionStatusRunning, SessionStatusWaitingForInput,
-		SessionStatusSucceeded, SessionStatusFailed, SessionStatusCanceled, SessionStatusTimedOut:
-		return true
-	}
-	return false
-}
-
-func (s SessionStatus) IsTerminal() bool {
-	return s == SessionStatusSucceeded || s == SessionStatusFailed ||
-		s == SessionStatusCanceled || s == SessionStatusTimedOut
-}
-
-var sessionTransitions = map[SessionStatus][]SessionStatus{
-	SessionStatusQueued:          {SessionStatusStarting},
-	SessionStatusStarting:        {SessionStatusRunning},
-	SessionStatusRunning:         {SessionStatusWaitingForInput, SessionStatusSucceeded, SessionStatusFailed, SessionStatusCanceled, SessionStatusTimedOut},
-	SessionStatusWaitingForInput: {SessionStatusRunning, SessionStatusCanceled, SessionStatusTimedOut},
-}
-
-func (s SessionStatus) CanTransitionTo(target SessionStatus) bool {
-	allowed, ok := sessionTransitions[s]
-	if !ok {
-		return false
-	}
-	for _, t := range allowed {
-		if t == target {
-			return true
-		}
-	}
-	return false
-}
-
-type AgentSession struct {
-	ID                        string        `json:"id"`
-	ProjectID                 *string       `json:"project_id,omitempty"`
-	TaskID                    string        `json:"task_id"`
-	ParentSessionID           *string       `json:"parent_session_id,omitempty"`
-	AgentProfileRef           string        `json:"agent_profile_ref"`
-	RunnerRef                 string        `json:"runner_ref"`
-	Mode                      SessionMode   `json:"mode"`
-	Status                    SessionStatus `json:"status"`
-	Command                   string        `json:"command"`
-	CWD                       string        `json:"cwd,omitempty"`
-	LogRef                    string        `json:"log_ref,omitempty"`
-	TranscriptRef             string        `json:"transcript_ref,omitempty"`
-	ExitCode                  *int          `json:"exit_code,omitempty"`
-	StartedAt                 *time.Time    `json:"started_at,omitempty"`
-	EndedAt                   *time.Time    `json:"ended_at,omitempty"`
-	CreatedBy                 string        `json:"created_by"`
-	CreatedAt                 time.Time     `json:"created_at"`
-	EffectiveConfigSnapshotID string        `json:"effective_config_snapshot_id,omitempty"`
-	WorktreeRef               string        `json:"worktree_ref,omitempty"`
-	ResultRef                 string        `json:"result_ref,omitempty"`
-	RunnerPhase               string        `json:"runner_phase,omitempty"`
-	AgentActivity             string        `json:"agent_activity,omitempty"`
-	StatusDetail              string        `json:"status_detail,omitempty"`
-}
-
-// AgentProfile is config-file-based for v1 (no DB persistence), per ADR-002 non-goals.
-type AgentProfile struct {
-	ID              string      `json:"id"`
-	Name            string      `json:"name"`
-	CommandTemplate string      `json:"command_template"`
-	DefaultMode     SessionMode `json:"default_mode"`
-	Permissions     []string    `json:"permissions,omitempty"`
-	SecretRefs      []string    `json:"secret_refs,omitempty"`
-}
-
-type RunnerType string
-
-const (
-	RunnerTypeShell       RunnerType = "shell"
-	RunnerTypeTmux        RunnerType = "tmux"
-	RunnerTypeDocker      RunnerType = "docker"
-	RunnerTypeScion       RunnerType = "scion"
-	RunnerTypeKubernetes  RunnerType = "kubernetes"
-)
-
-func (r RunnerType) Valid() bool {
-	switch r {
-	case RunnerTypeShell, RunnerTypeTmux, RunnerTypeDocker, RunnerTypeScion, RunnerTypeKubernetes:
-		return true
-	}
-	return false
-}
-
-type RunnerCapability string
-
-const (
-	RunnerCapabilityTTY       RunnerCapability = "tty"
-	RunnerCapabilityLogs      RunnerCapability = "logs"
-	RunnerCapabilityCancel    RunnerCapability = "cancel"
-	RunnerCapabilityArtifacts RunnerCapability = "artifacts"
-	RunnerCapabilityWorktree  RunnerCapability = "worktree"
-)
-
-// Runner is config-file-based for v1 (no DB persistence), per ADR-002 non-goals: "Runner registry concern; config files and --agent flag cover v1".
-type Runner struct {
-	ID           string     `json:"id"`
-	Type         RunnerType `json:"type"`
-	Capabilities []string   `json:"capabilities,omitempty"`
-	Config       string     `json:"config,omitempty"`
-}
-
+// ApprovalStatus represents a binding human decision gate.
 type ApprovalStatus string
 
 const (
@@ -344,353 +58,170 @@ const (
 	ApprovalStatusFeedback ApprovalStatus = "feedback"
 )
 
-func (s ApprovalStatus) Valid() bool {
-	switch s {
-	case ApprovalStatusPending, ApprovalStatusApproved, ApprovalStatusRejected, ApprovalStatusFeedback:
-		return true
-	}
-	return false
-}
-
-var approvalTransitions = map[ApprovalStatus][]ApprovalStatus{
-	ApprovalStatusPending: {ApprovalStatusApproved, ApprovalStatusRejected, ApprovalStatusFeedback},
-}
-
-func (s ApprovalStatus) CanTransitionTo(target ApprovalStatus) bool {
-	allowed, ok := approvalTransitions[s]
-	if !ok {
-		return false
-	}
-	for _, t := range allowed {
-		if t == target {
-			return true
-		}
-	}
-	return false
-}
-
-func (s ApprovalStatus) IsTerminal() bool {
-	return s == ApprovalStatusApproved || s == ApprovalStatusRejected || s == ApprovalStatusFeedback
-}
-
-type Approval struct {
-	ID             string         `json:"id"`
-	ProjectID      *string        `json:"project_id,omitempty"`
-	TaskID         *string        `json:"task_id,omitempty"`
-	SessionID      *string        `json:"session_id,omitempty"`
-	Status         ApprovalStatus `json:"status"`
-	Comment        string         `json:"comment,omitempty"`
-	FeedbackInput  string         `json:"feedback_input,omitempty"`
-	Actor          string         `json:"actor,omitempty"`
-	CreatedAt      time.Time      `json:"created_at"`
-	DecidedAt      *time.Time     `json:"decided_at,omitempty"`
-}
-
-type ArtifactType string
+// RunnerType identifies a runner adapter. Phase 0 documents the contract;
+// shell is the Phase-2 runner.
+type RunnerType string
 
 const (
-	ArtifactTypePatch      ArtifactType = "patch"
-	ArtifactTypeReport     ArtifactType = "report"
-	ArtifactTypeSummary    ArtifactType = "summary"
-	ArtifactTypeTestReport ArtifactType = "test_report"
-	ArtifactTypePR         ArtifactType = "pr"
-	ArtifactTypeFile       ArtifactType = "file"
+	RunnerTypeShell RunnerType = "shell"
+	RunnerTypeTmux  RunnerType = "tmux"
 )
 
-func (a ArtifactType) Valid() bool {
-	switch a {
-	case ArtifactTypePatch, ArtifactTypeReport, ArtifactTypeSummary, ArtifactTypeTestReport, ArtifactTypePR, ArtifactTypeFile:
-		return true
-	}
-	return false
-}
-
-type Artifact struct {
-	ID          string       `json:"id"`
-	ProjectID   *string      `json:"project_id,omitempty"`
-	TaskID      *string      `json:"task_id,omitempty"`
-	SessionID   *string      `json:"session_id,omitempty"`
-	Type        ArtifactType `json:"type"`
-	Name        string       `json:"name"`
-	PathOrURI   string       `json:"path_or_uri"`
-	CreatedBy   string       `json:"created_by"`
-	CreatedAt   time.Time    `json:"created_at"`
-}
-
-type EventType string
-
-const (
-	EventTaskCreated       EventType = "task.created"
-	EventTaskStatusChanged EventType = "task.status_changed"
-	EventTaskLinked        EventType = "task.linked"
-	EventPlanProposed      EventType = "plan.proposed"
-	EventPlanAccepted      EventType = "plan.accepted"
-	EventSessionStarted    EventType = "session.started"
-	EventSessionCompleted  EventType = "session.completed"
-	EventSessionFailed     EventType = "session.failed"
-	EventSessionChildReq   EventType = "session.child_requested"
-	EventApprovalRequested EventType = "approval.requested"
-	EventApprovalApproved  EventType = "approval.approved"
-	EventApprovalRejected  EventType = "approval.rejected"
-	EventArtifactCreated   EventType = "artifact.created"
-	EventPlanRejected      EventType = "plan.rejected"
-	EventPlanSuperseded    EventType = "plan.superseded"
-	EventSessionTimedOut   EventType = "session.timed_out"
-	EventSessionReconciled EventType = "session.reconciled"
-	EventAgentRequested    EventType = "agent.action.requested"
-	EventAgentApplied      EventType = "agent.action.applied"
-	EventAgentRejected     EventType = "agent.action.rejected"
-)
-
-func (e EventType) Valid() bool {
-	switch e {
-	case EventTaskCreated, EventTaskStatusChanged, EventTaskLinked, EventPlanProposed, EventPlanAccepted,
-		EventSessionStarted, EventSessionCompleted, EventSessionFailed, EventSessionChildReq,
-		EventApprovalRequested, EventApprovalApproved, EventApprovalRejected, EventArtifactCreated,
-		EventPlanRejected, EventPlanSuperseded, EventSessionTimedOut, EventSessionReconciled,
-		EventAgentRequested, EventAgentApplied, EventAgentRejected:
-		return true
-	}
-	return false
-}
-
-type ActorType string
-
-const (
-	ActorTypeUser        ActorType = "user"
-	ActorTypeAgent       ActorType = "agent"
-	ActorTypeSystem      ActorType = "system"
-	ActorTypeIntegration ActorType = "integration"
-)
-
-func (a ActorType) Valid() bool {
-	switch a {
-	case ActorTypeUser, ActorTypeAgent, ActorTypeSystem, ActorTypeIntegration:
-		return true
-	}
-	return false
-}
-
-type Event struct {
-	ID          string     `json:"id"`
-	ProjectID   *string    `json:"project_id,omitempty"`
-	Type        EventType  `json:"type"`
-	SubjectType string     `json:"subject_type"`
-	SubjectID   string     `json:"subject_id"`
-	ActorType   ActorType  `json:"actor_type"`
-	ActorID     string     `json:"actor_id"`
-	OccurredAt  time.Time  `json:"occurred_at"`
-	Payload     string     `json:"payload,omitempty"`
-	PrevHash    string     `json:"prev_hash,omitempty"`
-}
-
-type AuditRecord struct {
-	ID         string    `json:"id"`
-	ProjectID  *string   `json:"project_id,omitempty"`
-	EventID    string    `json:"event_id"`
-	Actor      string    `json:"actor"`
-	Action     string    `json:"action"`
-	Target     string    `json:"target"`
-	Authority  string    `json:"authority"`
-	Result     string    `json:"result"`
-	RiskLevel  string    `json:"risk_level"`
-	CreatedAt  time.Time `json:"created_at"`
-}
-
-type Secret struct {
-	ID             string     `json:"id"`
-	Name           string     `json:"name"`
-	EncryptedValue []byte     `json:"-"`
-	Nonce          []byte     `json:"-"`
-	WorkspaceID    string     `json:"workspace_id"`
-	ProjectID      *string    `json:"project_id,omitempty"`
-	AllowedAgents  []string   `json:"allowed_agents,omitempty"`
-	AllowedRunners []string   `json:"allowed_runners,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	RotatedAt      *time.Time `json:"rotated_at,omitempty"`
-}
-
-type SecretMetadata struct {
-	ID             string     `json:"id"`
-	Name           string     `json:"name"`
-	WorkspaceID    string     `json:"workspace_id"`
-	ProjectID      *string    `json:"project_id,omitempty"`
-	AllowedAgents  []string   `json:"allowed_agents,omitempty"`
-	AllowedRunners []string   `json:"allowed_runners,omitempty"`
-	CreatedAt      time.Time  `json:"created_at"`
-	RotatedAt      *time.Time `json:"rotated_at,omitempty"`
-}
-
+// Project is a namespace and resource/policy owner.
 type Project struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	ParentID    *string   `json:"parent_id,omitempty"`
-	Description string    `json:"description,omitempty"`
-	CreatedBy   string    `json:"created_by"`
-	CreatedAt   time.Time `json:"created_at"`
-	UpdatedAt   time.Time `json:"updated_at"`
+	ID          ID
+	Name        string
+	Description string
+	CreatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Version     int // optimistic concurrency version
 }
 
+// ResourceType identifies the kind of resource attached to a project
+// (ADR-005 concept, narrowed to the v1 contract). Phase 1 supports local and
+// remote/git resources; non-git types are registered but not executed.
 type ResourceType string
 
 const (
-	ResourceTypeGitRepo    ResourceType = "git_repo"
-	ResourceTypeMCPServer  ResourceType = "mcp_server"
 	ResourceTypeLocalDir   ResourceType = "local_dir"
+	ResourceTypeGitRepo    ResourceType = "git_repo"
+	ResourceTypeMCP        ResourceType = "mcp_server"
 	ResourceTypeDataSource ResourceType = "data_source"
 )
 
-func (r ResourceType) Valid() bool {
-	switch r {
-	case ResourceTypeGitRepo, ResourceTypeMCPServer, ResourceTypeLocalDir, ResourceTypeDataSource:
-		return true
-	}
-	return false
+// Resource is a project-owned reference whose URI is canonicalized at
+// registration: an absolute local path or an explicit remote URI (ADR-009
+// §Source Of Truth). Relative local paths are resolved by the application at
+// registration time, never at execution time; this type stores only the
+// canonical form.
+type Resource struct {
+	ID        ID
+	ProjectID ID
+	Type      ResourceType
+	Name      string
+	URI       string // canonical absolute local path or explicit remote URI
+	CreatedAt time.Time
+	Version   int
 }
 
-type ProjectResource struct {
-	ID        string       `json:"id"`
-	ProjectID string       `json:"project_id"`
-	Type      ResourceType `json:"type"`
-	Name      string       `json:"name"`
-	URI       string       `json:"uri"`
-	Config    string       `json:"config,omitempty"`
-	CreatedAt time.Time    `json:"created_at"`
+// Task is a durable user work item.
+type Task struct {
+	ID          ID
+	ProjectID   ID
+	Title       string
+	Description string
+	Status      TaskStatus
+	CreatedBy   string
+	CreatedAt   time.Time
+	UpdatedAt   time.Time
+	Version     int
 }
 
-type ConfigSourceType string
+// Session is one execution attempt for a task.
+type Session struct {
+	ID            ID
+	TaskID        ID
+	ProjectID     ID
+	RunnerType    RunnerType
+	Status        SessionStatus
+	PredecessorID *ID // set when this session is a retry of a prior attempt
+	CreatedBy     string
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
+	Version       int
+	Runtime       *SessionRuntime
+}
 
-const (
-	ConfigSourceTypeFile    ConfigSourceType = "file"
-	ConfigSourceTypeInline  ConfigSourceType = "inline"
-	ConfigSourceTypeEnvVar  ConfigSourceType = "env_var"
-	ConfigSourceTypeDefault ConfigSourceType = "default"
+// SessionRuntime is private runner metadata persisted only to permit safe
+// cancellation and restart reconciliation. It never contains environment values.
+type SessionRuntime struct {
+	PID          int
+	ProcessGroup int
+	// ProcessIdentity binds a runtime record to the process start identity, not
+	// merely a recyclable PID. It is runner-private metadata, never argv/env.
+	ProcessIdentity string
+	WorktreePath    string
+	// RunnerSession is a runner-private opaque handle, currently the tmux
+	// session name. It contains neither argv nor environment values.
+	RunnerSession string
+}
+
+// Approval is a binding gate for a task or session.
+type Approval struct {
+	ID        ID
+	TaskID    *ID
+	SessionID *ID
+	Status    ApprovalStatus
+	Actor     string
+	Comment   string
+	CreatedAt time.Time
+	DecidedAt *time.Time
+}
+
+// ExecutionSnapshot is the immutable input and policy record for a session.
+// Plaintext secrets never enter the snapshot; only SecretRef identifiers.
+type ExecutionSnapshot struct {
+	ID            ID
+	SessionID     ID
+	RunnerType    RunnerType
+	SecretRefs    []SecretRef
+	ResourceRef   string   // canonical absolute local path or explicit remote URI
+	Command       []string // argv only; never a shell command string
+	Environment   []string // explicit non-secret environment variable names only
+	ArtifactPaths []string // explicit, relative artifact allowlist
+	BaseRef       string
+	Branch        string
+	Policy        string
+	CreatedAt     time.Time
+}
+
+// LogEntry is an immutable redacted log chunk. Offset is monotonic per session.
+type LogEntry struct {
+	SessionID ID
+	Offset    int64
+	Stream    string
+	Data      string
+}
+
+// Artifact is metadata for a bounded, validated file reference.
+type Artifact struct {
+	ID        ID
+	SessionID ID
+	Name      string
+	PathOrURI string
+	SizeBytes int64
+	SHA256    string
+	Preview   string
+	CreatedAt time.Time
+}
+
+// AuditEvent is an immutable security-relevant fact.
+type AuditEvent struct {
+	ID        ID
+	ProjectID ID
+	TaskID    *ID
+	SessionID *ID
+	Actor     string
+	Action    string // e.g. "session.started", "approval.decided"
+	Detail    string // redacted free-text context, never secrets
+	Sequence  int64  // monotonic database sequence
+	CreatedAt time.Time
+}
+
+// SecretRef is a reference only; resolved just before runner launch.
+type SecretRef struct {
+	ID    string // vault key identifier
+	Scope string // project, session, etc.
+}
+
+// Error messages for invalid transitions.
+var (
+	errTaskInvalidTransition    = "invalid task transition: %s -> %s"
+	errSessionInvalidTransition = "invalid session transition: %s -> %s"
 )
 
-func (t ConfigSourceType) Valid() bool {
-	switch t {
-	case ConfigSourceTypeFile, ConfigSourceTypeInline, ConfigSourceTypeEnvVar, ConfigSourceTypeDefault:
-		return true
-	}
-	return false
+// FormatTransitionError builds a descriptive error for an invalid transition.
+func FormatTransitionError(entity, from, to string) error {
+	return fmt.Errorf("invalid %s transition: %s -> %s", entity, from, to)
 }
-
-type ConfigValidationStatus string
-
-const (
-	ConfigValidationStatusPending ConfigValidationStatus = "pending"
-	ConfigValidationStatusValid   ConfigValidationStatus = "valid"
-	ConfigValidationStatusInvalid ConfigValidationStatus = "invalid"
-)
-
-func (s ConfigValidationStatus) Valid() bool {
-	switch s {
-	case ConfigValidationStatusPending, ConfigValidationStatusValid, ConfigValidationStatusInvalid:
-		return true
-	}
-	return false
-}
-
-type ConfigSource struct {
-	ID               string               `json:"id"`
-	ProjectID        string               `json:"project_id"`
-	SourceType       ConfigSourceType     `json:"source_type"`
-	SourcePath       string               `json:"source_path"`
-	ContentHash      string               `json:"content_hash"`
-	ValidationStatus ConfigValidationStatus `json:"validation_status"`
-	CreatedAt        time.Time            `json:"created_at"`
-}
-
-type EffectiveConfigSnapshot struct {
-	ID             string    `json:"id"`
-	ProjectID      string    `json:"project_id"`
-	SourceIDs      string    `json:"source_ids"`
-	ResolvedConfig string    `json:"resolved_config"`
-	CreatedAt      time.Time `json:"created_at"`
-}
-
-type StreamType string
-
-const (
-	StreamTypeStdout      StreamType = "stdout"
-	StreamTypeStderr      StreamType = "stderr"
-	StreamTypeStdin       StreamType = "stdin"
-	StreamTypePTY         StreamType = "pty"
-	StreamTypeProtocol    StreamType = "protocol"
-	StreamTypeDiagnostics StreamType = "diagnostics"
-)
-
-func (t StreamType) Valid() bool {
-	switch t {
-	case StreamTypeStdout, StreamTypeStderr, StreamTypeStdin, StreamTypePTY, StreamTypeProtocol, StreamTypeDiagnostics:
-		return true
-	}
-	return false
-}
-
-type StreamRecord struct {
-	ID              string     `json:"id"`
-	SessionID       string     `json:"session_id"`
-	ProjectID       string     `json:"project_id,omitempty"`
-	StreamType      StreamType `json:"stream_type"`
-	Sequence        int        `json:"sequence"`
-	Content         string     `json:"content"`
-	Redacted        bool       `json:"redacted"`
-	ByteOffsetStart *int       `json:"byte_offset_start,omitempty"`
-	ByteOffsetEnd   *int       `json:"byte_offset_end,omitempty"`
-	LogRef          string     `json:"log_ref,omitempty"`
-	Timestamp       time.Time  `json:"timestamp"`
-}
-
-type CollectorType string
-
-const (
-	CollectorTypeProtocolResult    CollectorType = "protocol_structured_result"
-	CollectorTypeDirectAPI         CollectorType = "direct_api"
-	CollectorTypePrivateResultFile CollectorType = "private_result_file"
-	CollectorTypeExitCode          CollectorType = "exit_code"
-	CollectorTypeLegacyStdout      CollectorType = "legacy_stdout_marker"
-)
-
-func (t CollectorType) Valid() bool {
-	switch t {
-	case CollectorTypeProtocolResult, CollectorTypeDirectAPI, CollectorTypePrivateResultFile, CollectorTypeExitCode, CollectorTypeLegacyStdout:
-		return true
-	}
-	return false
-}
-
-type SessionResult struct {
-	ID            string        `json:"id"`
-	SessionID     string        `json:"session_id"`
-	ProjectID     string        `json:"project_id"`
-	CollectorType CollectorType `json:"collector_type"`
-	Status        string        `json:"status"`
-	Summary       string        `json:"summary,omitempty"`
-	ResultData    string        `json:"result_data,omitempty"`
-	ExitCode      *int          `json:"exit_code,omitempty"`
-	StartedAt     *time.Time    `json:"started_at,omitempty"`
-	EndedAt       *time.Time    `json:"ended_at,omitempty"`
-	CreatedAt     time.Time     `json:"created_at"`
-}
-
-type SessionInvocation struct {
-	ID                        string    `json:"id"`
-	SessionID                 string    `json:"session_id"`
-	ProjectID                 string    `json:"project_id"`
-	RunnerID                  string    `json:"runner_id"`
-	HarnessVersion            string    `json:"harness_version"`
-	CLIProfileRef             string    `json:"cli_profile_ref"`
-	AgentProfileRef           string    `json:"agent_profile_ref"`
-	EffectiveConfigSnapshotID string    `json:"effective_config_snapshot_id,omitempty"`
-	WorktreePath              string    `json:"worktree_path,omitempty"`
-	WorktreeRef               string    `json:"worktree_ref,omitempty"`
-	ResourceID                string    `json:"resource_id,omitempty"`
-	BaseRef                   string    `json:"base_ref,omitempty"`
-	CleanupStatus             string    `json:"cleanup_status,omitempty"`
-	GeneratedConfigRefs       string    `json:"generated_config_refs,omitempty"`
-	GeneratedConfigHashes     string    `json:"generated_config_hashes,omitempty"`
-	CreatedAt                 time.Time `json:"created_at"`
-}
-
-const MaxParentDepth = 10

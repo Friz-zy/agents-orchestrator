@@ -1,0 +1,342 @@
+# User Guide
+
+## Installation
+
+```bash
+# Build from source (requires Go 1.25+)
+make build
+# Binary: ./agents
+```
+
+Or install to `$GOPATH/bin`:
+
+```bash
+go install ./cmd/agents
+```
+
+## Initialization
+
+```bash
+agents init --data-dir ./data
+```
+
+Creates:
+- `./data/` — root directory (0700)
+- `./data/config.yaml` — v1 config (0600)
+- `./data/key` — 32-byte AES-256-GCM key (0600)
+- `./data/db/agents.db` — SQLite database
+- `./data/logs/`, `./data/artifacts/`, `./data/state/` — subdirectories (0700)
+
+If `--data-dir` is omitted, the `AGENTS_DATA_DIR` environment variable is used,
+then `~/.agents` as fallback.
+
+## Configuration
+
+The config is a single v1 YAML file. Unknown fields and legacy keys
+(`tasks_branch`, `pipeline`, `watchdog`, `approvals`, `agent_profiles`,
+`cli_profiles`, `worktree`) are rejected.
+
+```yaml
+version: 1
+node:
+  operator: local          # only "local" is supported (single-user)
+runner:
+  type: shell              # shell | tmux
+  timeout: 1h              # Go duration: 30m, 2h, 90s, etc.
+policy:
+  approval_required: false # true = require approval before every session spawn
+```
+
+### Validation
+
+```bash
+agents config validate --data-dir ./data
+```
+
+Validates: strict YAML decode (unknown fields rejected) → legacy key check →
+business rules (version, operator, runner type, timeout) → JSON Schema.
+
+### Schema Generation
+
+```bash
+agents schema-gen
+# Prints the generated JSON Schema to stdout
+```
+
+The checked-in artifact is at `docs/schema/config.v1.json`. Run `make schema` to
+regenerate; `make schema-check` to verify it is current.
+
+## Projects
+
+### Register a project
+
+```bash
+agents project register \
+  --name my-project \
+  --resource-type git_repo \
+  --resource-uri /absolute/path/to/repo \
+  --resource-name my-repo \
+  --description "Project description" \
+  --actor alice \
+  --data-dir ./data
+```
+
+- `--resource-type`: `git_repo` (executable), `local_dir`, `mcp_server`,
+  `data_source` (registered but not executed in current phase).
+- `--resource-uri`: must be an absolute local path for local resources. Relative
+  paths are resolved and canonicalized at registration, never at execution time.
+- `--actor`: defaults to empty string if omitted.
+
+Output includes the project ID (`proj_...`) and resource ID (`res_...`).
+
+## Tasks
+
+### Create a task
+
+```bash
+agents task create \
+  --project proj_xxx \
+  --title "Run integration tests" \
+  --description "Full suite" \
+  --actor alice \
+  --data-dir ./data
+```
+
+Tasks start at status `triage`.
+
+### Transition a task
+
+```bash
+agents task transition --id task_xxx --status ready --data-dir ./data
+agents task transition --id task_xxx --status running --data-dir ./data
+agents task transition --id task_xxx --status review --data-dir ./data
+agents task transition --id task_xxx --status done --data-dir ./data
+```
+
+Valid transitions:
+- `triage` → `ready`, `canceled`
+- `ready` → `running`, `canceled`
+- `running` → `review`, `blocked`, `canceled`
+- `review` → `running`, `done`, `canceled`
+- `blocked` → `ready`, `canceled`
+
+Terminal: `done`, `canceled`. Invalid transitions are rejected. The application
+also rejects no-op transitions (same status) to avoid version noise.
+
+### Get a task
+
+```bash
+agents task get --id task_xxx --data-dir ./data
+```
+
+## Sessions
+
+### Start a session
+
+```bash
+# Basic: echo hello in an isolated worktree
+agents session start --task task_xxx -- echo hello --data-dir ./data
+
+# With custom git refs
+agents session start --task task_xxx --base-ref main --branch agents/feature -- make test --data-dir ./data
+
+# With secret bindings (ENV_NAME=PROJECT_ID:SECRET_ID)
+agents session start --task task_xxx --secret API_KEY=proj_xxx:secret_id -- ./run.sh --data-dir ./data
+
+# With artifact collection
+agents session start --task task_xxx --artifact coverage.out -- go test ./... --data-dir ./data
+```
+
+The `--` separator splits flags from the command argv. Everything after `--` is
+the literal argv passed to the runner — no shell evaluation.
+
+**Security constraints:**
+- Argv is passed as separate tokens; no shell string evaluation.
+- No caller-defined environment values (would risk plaintext secret exposure).
+- NUL bytes in argv are rejected.
+- Known secret variants (raw, base64, URL-base64, hex) in any persisted field
+  are detected via keyed fingerprints and rejected before snapshot creation.
+- If `policy.approval_required: true`, the session enters `waiting_approval`
+  and never spawns until an approval decision is recorded.
+
+### Start an existing queued session
+
+```bash
+agents session start --id sess_xxx --data-dir ./data
+```
+
+This launches a previously created (or retried) queued session from its
+immutable snapshot. No new argv, branch, or secrets are accepted.
+
+### Cancel a session
+
+```bash
+agents session cancel --id sess_xxx --actor alice --data-dir ./data
+```
+
+Cancels the whole process group. Valid from `queued`, `starting`, `running`.
+
+### Retry a session
+
+```bash
+agents session retry --id sess_xxx --actor alice --data-dir ./data
+```
+
+Creates a new session attempt referencing its terminal predecessor. The
+predecessor's logs, artifacts, and audit records are never overwritten. If the
+predecessor was approval-gated, the retry receives a fresh pending approval.
+
+### Get a session
+
+```bash
+agents session get --id sess_xxx --data-dir ./data
+```
+
+### Read session logs
+
+```bash
+# All logs
+agents session logs --id sess_xxx --data-dir ./data
+
+# Logs after a specific offset
+agents session logs --id sess_xxx --after 42 --data-dir ./data
+```
+
+Logs are durable, redacted JSONL chunks with stream attribution (`stdout`/
+`stderr`) and monotonic offsets. Redaction covers known secret values and their
+encoded variants (base64, URL-safe base64, hex), including across ANSI escape
+sequences and chunk boundaries.
+
+### Attach to a tmux session
+
+```bash
+agents session attach --id sess_xxx --data-dir ./data
+```
+
+Available only for tmux runner sessions. Attaches the local terminal to the
+running tmux pane. The session must be in `running` status.
+
+## Approvals
+
+### List approvals for a session
+
+```bash
+agents approval list --session sess_xxx --data-dir ./data
+```
+
+### Show an approval
+
+```bash
+agents approval show --id approval_xxx --data-dir ./data
+```
+
+### Decide an approval
+
+```bash
+# Approve
+agents approval approve --id approval_xxx --actor alice --comment "looks good" --data-dir ./data
+
+# Reject
+agents approval reject --id approval_xxx --actor alice --comment "needs fixes" --data-dir ./data
+
+# Feedback (non-blocking)
+agents approval feedback --id approval_xxx --actor alice --comment "see comments" --data-dir ./data
+```
+
+A `rejected` or `feedback` decision blocks session launch. Only `approved`
+permits spawn. The actor defaults to `local` if omitted.
+
+## Artifacts
+
+### List artifacts for a session
+
+```bash
+agents artifact list --session sess_xxx --data-dir ./data
+```
+
+Artifacts are collected after successful session completion. Each artifact has:
+- `name` — relative path within the worktree
+- `size_bytes` — bounded (max 10 MiB per file)
+- `sha256` — content digest
+- `preview` — redacted text preview (max 64 KiB)
+
+Path safety: absolute paths, `..` traversal, symlinks (including parent
+component and root replacement) are rejected using `O_NOFOLLOW` descriptor-safe
+resolution.
+
+## Audit
+
+### Read audit trail
+
+```bash
+agents audit read --project proj_xxx --data-dir ./data
+```
+
+Returns all audit events for a project in monotonic sequence order. Each event
+includes: sequence, timestamp, actor, action, detail, and optional task/session
+scope. The audit ledger is append-only; UPDATE and DELETE are rejected by
+database triggers.
+
+## HTTP API Server
+
+```bash
+agents serve --addr 127.0.0.1:9191 --data-dir ./data
+```
+
+Starts the HTTP REST API. Binds loopback by default. Non-loopback binding logs a
+warning (ensure network authorization exists before exposing).
+
+### Example API calls
+
+```bash
+# Health check
+curl http://127.0.0.1:9191/api/v1/health
+
+# Create a project
+curl -X POST http://127.0.0.1:9191/api/v1/projects \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"test","resource":"/path/to/repo"}'
+
+# Start a session
+curl -X POST http://127.0.0.1:9191/api/v1/sessions \
+  -H 'Content-Type: application/json' \
+  -d '{"task_id":"task_xxx","argv":["echo","hello"]}'
+
+# Stream logs via SSE
+curl -N -H 'Accept: text/event-stream' \
+  http://127.0.0.1:9191/api/v1/sessions/sess_xxx/logs?after=0
+```
+
+Error responses use a generic envelope and never expose secrets, argv, or vault
+diagnostics. Unknown JSON fields are rejected. Request bodies are limited to
+1 MiB.
+
+## Vault (Secret Management)
+
+Secrets are stored encrypted at rest (AES-256-GCM) in `state/vault.json`. The
+vault uses keyed HMAC fingerprints for pre-persistence validation — it never
+decrypts secrets during validation, only at spawn time after authorization.
+
+Secret management is currently internal (no dedicated CLI command for `Put`).
+Secrets are registered programmatically through the vault port at
+`internal/adapters/vault/vault.go`. A future CLI command for secret management
+is planned (see ROADMAP).
+
+## Restart Reconciliation
+
+At startup (`bootstrap.Open`), the system:
+1. Verifies audit ledger integrity (hash chain).
+2. Reconciles all active (non-terminal) sessions:
+   - Running sessions with verified process identity → remains running (audited).
+   - Running sessions with dead process → marked `failed` (audited).
+   - Retained tmux panes with completion data → terminal state recorded (audited).
+   - Queued sessions → attempt start or mark `failed` (audited).
+
+Every reconciliation outcome produces a durable audit event.
+
+## Version
+
+```bash
+agents version
+# agents v1 (Phase 4)
+```
