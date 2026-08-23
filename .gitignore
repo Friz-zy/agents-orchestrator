@@ -11,8 +11,8 @@
 # Test binary, built with `go test -c`
 *.test
 
-# Local project binary
-agents
+# Local project binary (repo root only; never ignore cmd/agents/ sources)
+/agents
 
 # Code coverage profiles and other test artifacts
 *.out

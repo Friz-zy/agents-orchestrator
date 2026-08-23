@@ -111,6 +111,17 @@ agents run --continue --global
    - Prove no plaintext secret/raw environment/unredacted log reaches dynamic
      project state, task, snapshot, history bundle, audit, logs, CLI, or HTTP.
 
+### CLI Agent Adapter (coder/agentapi)
+
+Manage heterogeneous AI coding CLIs (Claude Code, Codex, Gemini, Aider, Goose,
+Amp, Cursor CLI) as controlled sessions. Integration mode: external
+`agentapi server --type=<agent> -- <agent argv>` launched through the existing
+argv-only shell runner; loopback-only agentapi HTTP surface; all conversation
+output flows through the per-session streaming redactor before persistence;
+approval gates and audit semantics unchanged. Scope, security boundaries, and
+acceptance tests: [plans/006-project-completion-plan.md](plans/006-project-completion-plan.md)
+§Фаза 5.
+
 ### AI Provider Proxy and MCP Gateway (Phase 5)
 
 Provide a self-hosted AI gateway, comparable in role to OpenRouter or Kilo Code,

@@ -1,0 +1,139 @@
+# Project Completion Plan: MVP DoD Closure And Roadmap Execution
+
+Дата: 2026-08-23
+Статус: active completion plan (derived from plan 005 §5–§6, §9 and ROADMAP.md)
+Исполнение: прямое выполнение оркестратором по явному указанию пользователя
+(без сабагентов); роли/уровни указаны для трассируемости компетенций.
+
+## 1. Quality Gate: план/роадмап vs цели
+
+Проверено: README.md, docs/PRODUCT_VISION.md, docs/PRODUCT_REQUIREMENTS.md,
+docs/USER_FLOWS.md, plans/005, ROADMAP.md, CHANGELOG.md, Makefile, CI,
+bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (проверено запуском).
+
+### Совпадения (подтверждено)
+
+- Фазы 0–4 плана 005 реализованы и соответствуют целям PRD (P0-1…P0-16) и
+  vision; CHANGELOG подтверждается структурой кода и зелёным CI.
+- Роадмап корректно квалифицирует Phase 5+ как осознанные deferrals.
+- Security-требования S-1…S-9 имеют код и тестовое покрытие
+  (test/integration/security_regression_test.go).
+
+### Находки гейта
+
+| # | Серьёзность | Находка |
+|---|---|---|
+| G1 | P0 (functional) | `agents serve --data-dir X` игнорирует флаг: `main.go::extractDataDir` вырезает `--data-dir` до диспетчеризации, но в `runServe` не передаёт значение; bootstrap уходит в `$HOME/.agents/config.yaml`. README документирует ровно этот вызов → нарушены план §7 («README contains only working commands verified in CI») и DoD §9. Воспроизведено на собранном binary. |
+| G2 | P0 (evidence) | DoD §9 требует исполнения «documentation's primary flow» в CI против собранного binary. Smoke покрывает только init→validate; поток project→task→session→logs→audit и HTTP API в CI не исполняются (что и скрыло G1). |
+| G3 | P1 (test debt) | План §6 требует fuzzing config parsing / path normalization / result-artifact decoding. ROADMAP признаёт «Not yet implemented». |
+| G4 | P2 (docs) | Приоритетный конфликт целей: ROADMAP ставит «AI Provider Proxy and MCP Gateway» в High Priority, тогда как PRODUCT_VISION относит provider proxy/MCP gateway к Strategic Non-Goals (deferred), а PRD — к P2 (enterprise). Требуется согласование формулировок. |
+| G5 | P3 (cosmetic) | Дрейф меток в usage/version CLI («Phase 3»/«Phase 4»). |
+
+### Оптимизации (принятые решения)
+
+- Порядок High Priority переупорядочен по value/effort: сначала закрытие DoD
+  (G1–G3), затем Vault CLI (маленький, разблокирует реальное использование
+  секретов), затем Fast Run CLI. Provider Proxy остаётся отдельным эпиком со
+  своими delivery gates и не входит в сессию завершения MVP.
+- Terminal WebSocket (P1-2): осознанный deferral — нет stdlib WebSocket;
+  выбор библиотеки требует ADR/capability review; локальный tmux attach уже
+  закрывает потребность MVP. Не half-implementить.
+- E2E основного потока добавляется как Go integration test (имя содержит
+  `Smoke`), а не хрупкий shell-парсинг в Makefile.
+
+## 2. Gap-анализ: что не выполнено
+
+1. G1 — баг `serve --data-dir` (P0).
+2. G2 — CI не исполняет задокументированный основной поток и HTTP API.
+3. G3 — отсутствуют fuzz-цели.
+4. P1-1 Vault CLI — отсутствует (секреты только программно).
+5. Fast Run CLI (`agents run`, топ роадмапа) — отсутствует полностью.
+6. P1-2 Terminal WebSocket transport — только token store (deferral, см. выше).
+7. P1-3 external secret backends, P1-4 schedules, P1-5 Docker runner, DAG,
+   OIDC/RBAC, PM integration, K8s/Scion, SIEM, browser UI — Phase 5+ deferrals
+   вне сессии завершения.
+
+## 3. Пофазный план (каждая фаза: implement → gates → fix → re-gate → commit)
+
+Гейты каждой фазы (обязательны, по порядку):
+- **Код-гейт:** self-review diff против acceptance-критериев фазы
+  (компетенция: tech-lead-senior; исполняется напрямую).
+- **Тест-гейт:** `make ci` полностью зелёный (fmt-check, vet, unit,
+  integration, race, schema-check, smoke) + новые тесты фазы.
+- **Security-гейт:** прогон security regression suite + ручная проверка новых
+  поверхностей (секреты/пути/argv/audit) по чек-листу плана 005 §4
+  (компетенция: security-engineer-senior; исполняется напрямую).
+Все находки гейтов исправляются до коммита; после исправлений гейты
+перезапускаются целиком. Коммит — только после зелёных гейтов.
+
+### Фаза 1 — Целостность MVP (G1+G2)
+
+- Fix: передача data-dir в `runServe` (+ сохранение обеих позиций флага);
+  регрессионный CLI-тест `serve --data-dir` с проверкой health/readiness.
+- New: `TestSmokePrimaryFlowEndToEnd` в test/integration — собирает binary,
+  изолированный HOME/data-dir, исполняет поток README:
+  init → config validate → project register → task create → transitions →
+  session start (echo) → session logs → audit read → serve health/readiness.
+- Acceptance: `agents serve --data-dir X` работает; `make ci` включает
+  исполнение основного потока; README-вызовы проходят без изменений.
+
+### Фаза 2 — Fuzz-цели (G3)
+
+- Добавить нативные Go fuzz-цели с seed corpus: строгий decode YAML конфига,
+  канонизация путей (pathcanon), redaction/preview декодирование логов.
+- Короткий fuzz-прогон (-fuzztime) выполняется вручную как часть security
+  gate; в CI добавляется только seed-корпус (детерминированно, быстро).
+
+### Фаза 3 — Vault CLI (P1-1)
+
+- Application use cases Put/List/Rotate над ports.SecretVault + audit events
+  (без plaintext); CLI `agents vault put|list|rotate`; значение — только stdin.
+- Acceptance: plaintext никогда не в stdout/stderr/audit; права файлов 0600;
+  rotate инвалидирует старое значение; тесты безопасности расширены.
+
+### Фаза 4 — Fast Run CLI ядро (топ роадмапа)
+
+- ADR-011: resolution текущего пути, dynamic projects, режимы
+  current/isolated worktree, HistoryBundle-границы.
+- Config v1: опциональное поле execution profiles (additive, schema regen).
+- Discovery: canonicalize cwd → longest-match ресурса → dynamic project +
+  audit; авто-создание задачи из запроса; snapshot/audit поля режима.
+- Non-interactive запуск через shell runner; interactive — через tmux-профиль
+  с возвратом attach-инструкций (PTY-эмуляция не вводится).
+- Continuation/HistoryBundle и provider/model ссылки профилей — при
+  недостатке ёмкости честно остаются незавершёнными (не имитируются).
+
+### Фаза 5 — CLI Agent Adapter через coder/agentapi
+
+Источник: https://github.com/coder/agentapi (Go, MIT). HTTP API поверх PTY
+для Claude Code, Codex, Gemini CLI, Aider, Goose, Amp, Cursor CLI и др.;
+endpoint'ы GET /messages, POST /message, GET /status, GET /events (SSE);
+по умолчанию слушает loopback с host-allowlist.
+
+Режим интеграции (выбран): внешний процесс. Сессия запускает
+`agentapi server --type=<agent> -- <argv агента>` через существующий shell
+runner (argv-only, allowlist окружения, process-group cancel). Встраивание
+agentapi как Go-библиотеки не выполняется до отдельного capability review.
+
+Обязательные границы безопасности (план 005 §4.1 — threat-model update):
+- Только loopback bind; случайный порт; порт/пид фиксируются в snapshot/audit,
+  не в логах как секреты.
+- Весь вывод агента проходит через пер-session streaming redactor до
+  persistence/display; секреты из окружения не должны появляться ни в
+  /messages-снимках, которые попадают в наши логи.
+- Approval gate продолжает блокировать spawn защищённых сессий; agentapi не
+  получает права одобрять/расширять scope.
+- Версия agentapi пинируется в конфигурации профиля и записывается в
+  execution snapshot (воспроизводимость и аудит инструмента).
+
+Acceptance: профиль `cli_agent` в config v1 (additive); e2e-тест с фейковым
+агентом (echo-скрипт вместо реального AI CLI) доказывает: запуск через
+runner, redaction, cancel process group, reconcile, audit. Реальные AI CLIs
+в тестах не используются.
+
+## 4. Явные границы этой сессии
+
+- AI Provider Proxy / MCP Gateway (Phase 5 epic) — вне сессии; требует
+  собственных ADR/threat-model/conformance gates из ROADMAP §Delivery gates.
+- Terminal WebSocket, external secret backends, Docker/K8s/Scion, schedules,
+  RBAC/OIDC, browser UI, SIEM — остаются deferred с обоснованием.
