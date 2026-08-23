@@ -99,12 +99,19 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   security gate; seed-corpus исполняется в CI как обычные тесты.
 - Future hardening (не блокер): минимальная длина секрета на границе vault.Put.
 
-### Фаза 3 — Vault CLI (P1-1)
+### Фаза 3 — Vault CLI (P1-1) — выполнена
 
-- Application use cases Put/List/Rotate над ports.SecretVault + audit events
-  (без plaintext); CLI `agents vault put|list|rotate`; значение — только stdin.
-- Acceptance: plaintext никогда не в stdout/stderr/audit; права файлов 0600;
-  rotate инвалидирует старое значение; тесты безопасности расширены.
+- `ports.SecretVault` расширен методом `List` (только scope+id).
+- Application: `SecretManager.PutSecret/RotateSecret/ListSecrets`; rotate
+  неизвестной ссылки падает по closed-world принципу; audit события
+  `secret.stored` / `secret.rotated` содержат только метаданные ссылок.
+- CLI: `agents vault put|rotate --project <id> --id <name>` (значение только
+  через stdin, один завершающий \n отрезается), `agents vault list --project`.
+  Идентификаторы секретов не могут содержать `:`.
+- Хранилище vault переведено на версионированный документ с явным индексом
+  ссылок; pre-release bare-map формат читается.
+- Тесты: lifecycle + fail-closed rotation + plaintext-не-попадание (application),
+  CLI e2e с redaction сессии, perms 0600, audit без plaintext.
 
 ### Фаза 4 — Fast Run CLI ядро (топ роадмапа)
 

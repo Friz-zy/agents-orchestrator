@@ -260,15 +260,6 @@ provider-proxy core is usable.
   tests; load tests establish safe initial queue, timeout, and concurrency
   defaults before general availability.
 
-### Vault CLI Commands
-
-Currently secrets are managed programmatically through the vault port. A CLI
-surface is needed:
-
-- `agents vault put --scope project:xxx --id secret_id` (reads value from stdin)
-- `agents vault list --project xxx`
-- `agents vault rotate --scope project:xxx --id secret_id`
-
 ### Terminal WebSocket Transport
 
 The attach token store (`internal/adapters/httpapi/tokens.go`) issues

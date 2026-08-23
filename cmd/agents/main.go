@@ -33,9 +33,11 @@ Usage:
 	agents session get                show a session
 	agents session logs               read redacted durable session logs
 	agents session attach             attach local terminal to a running tmux session
-	agents approval list|show|approve|reject|feedback manage local approval gates
-	agents artifact list              list collected redacted artifact metadata
-  agents audit read                 read a project's audit trail
+ 	agents approval list|show|approve|reject|feedback manage local approval gates
+ 	agents artifact list              list collected redacted artifact metadata
+ 	agents vault put|rotate           store/rotate a project secret (value on stdin)
+ 	agents vault list                 list a project's secret references
+   agents audit read                 read a project's audit trail
   agents serve                      start the HTTP API server (Phase 4)
 
 Flags:
@@ -78,6 +80,8 @@ func main() {
 		runApproval(rest, dataDir)
 	case "artifact":
 		runArtifact(rest, dataDir)
+	case "vault":
+		runVault(rest, dataDir)
 	case "serve":
 		runServe(rest, dataDir)
 	case "version":

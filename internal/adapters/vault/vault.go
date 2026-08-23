@@ -67,6 +67,24 @@ type encrypted struct {
 	Manifest     string     `json:"m,omitempty"` // hex manifest MAC
 }
 
+// refRecord is the explicit scope/id index entry. Map keys are scope+":"+id,
+// which is not reversibly parseable (scopes contain colons), so List needs an
+// explicit index.
+type refRecord struct {
+	Scope string `json:"s"`
+	ID    string `json:"i"`
+}
+
+// vaultDoc is the on-disk document. v1 documents wrap entries and the ref
+// index; pre-release vaults that stored a bare map still load (their refs are
+// indexed lazily on the next Put), consistent with the clean-break policy for
+// unreleased state.
+type vaultDoc struct {
+	Version int                  `json:"v"`
+	Entries map[string]encrypted `json:"entries"`
+	Refs    []refRecord          `json:"refs"`
+}
+
 type Vault struct {
 	path, keyID string
 	aead        cipher.AEAD
@@ -123,10 +141,6 @@ func (v *Vault) Put(ctx context.Context, ref domain.SecretRef, value []byte) err
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	entries, err := v.load()
-	if err != nil {
-		return err
-	}
 	nonce := make([]byte, v.aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return fmt.Errorf("vault: nonce: %w", err)
@@ -154,8 +168,48 @@ func (v *Vault) Put(ctx context.Context, ref domain.SecretRef, value []byte) err
 		}
 	}
 	manifest := computeManifest(v.kMF, ref.Scope, ref.ID, v.keyID, nonceHex, ctHex, fps)
-	entries[key(ref)] = encrypted{KeyID: v.keyID, Nonce: nonceHex, Ciphertext: ctHex, Fingerprints: fps, Manifest: manifest}
-	return v.save(entries)
+	doc, err := v.loadDoc()
+	if err != nil {
+		return err
+	}
+	doc.Entries[key(ref)] = encrypted{KeyID: v.keyID, Nonce: nonceHex, Ciphertext: ctHex, Fingerprints: fps, Manifest: manifest}
+	v.setRef(&doc, ref)
+	return v.saveDoc(doc)
+}
+
+// List returns every stored secret reference (scope and id only). Values,
+// ciphertext, fingerprints and key material never leave the vault through it.
+func (v *Vault) List(ctx context.Context) ([]domain.SecretRef, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	doc, err := v.loadDoc()
+	if err != nil {
+		return nil, err
+	}
+	refs := make([]domain.SecretRef, 0, len(doc.Refs))
+	for _, r := range doc.Refs {
+		refs = append(refs, domain.SecretRef{Scope: r.Scope, ID: r.ID})
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Scope != refs[j].Scope {
+			return refs[i].Scope < refs[j].Scope
+		}
+		return refs[i].ID < refs[j].ID
+	})
+	return refs, nil
+}
+
+// setRef adds ref to the document index when absent.
+func (v *Vault) setRef(doc *vaultDoc, ref domain.SecretRef) {
+	for _, r := range doc.Refs {
+		if r.Scope == ref.Scope && r.ID == ref.ID {
+			return
+		}
+	}
+	doc.Refs = append(doc.Refs, refRecord{Scope: ref.Scope, ID: ref.ID})
 }
 
 func (v *Vault) Resolve(ctx context.Context, ref domain.SecretRef) ([]byte, error) {
@@ -277,26 +331,58 @@ func (v *Vault) ValidateNoSecretMaterial(ctx context.Context, refs []domain.Secr
 	return nil
 }
 
-func (v *Vault) load() (map[string]encrypted, error) {
+// loadDoc reads the vault document, accepting both the current wrapped format
+// and the pre-release bare-map format.
+func (v *Vault) loadDoc() (vaultDoc, error) {
 	b, err := os.ReadFile(v.path)
 	if os.IsNotExist(err) {
-		return map[string]encrypted{}, nil
+		return vaultDoc{Version: 1, Entries: map[string]encrypted{}}, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("vault: read: %w", err)
+		return vaultDoc{}, fmt.Errorf("vault: read: %w", err)
 	}
-	var entries map[string]encrypted
-	if err := json.Unmarshal(b, &entries); err != nil {
-		return nil, fmt.Errorf("vault: decode: %w", err)
+	var legacy map[string]encrypted
+	if err := json.Unmarshal(b, &legacy); err == nil && legacy != nil && len(legacy) > 0 {
+		if _, wrapped := legacy["entries"]; !wrapped {
+			return vaultDoc{Version: 1, Entries: legacy}, nil
+		}
 	}
-	return entries, nil
+	var doc vaultDoc
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return vaultDoc{}, fmt.Errorf("vault: decode: %w", err)
+	}
+	if doc.Entries == nil {
+		doc.Entries = map[string]encrypted{}
+	}
+	// An empty pre-release document normalizes to the current version.
+	if doc.Version == 0 && len(doc.Entries) == 0 && len(doc.Refs) == 0 {
+		doc.Version = 1
+	}
+	if doc.Version != 1 {
+		return vaultDoc{}, fmt.Errorf("vault: unsupported document version %d", doc.Version)
+	}
+	return doc, nil
 }
 
-func (v *Vault) save(entries map[string]encrypted) error {
+// load exposes just the entries for code paths that only read ciphertext
+// metadata.
+func (v *Vault) load() (map[string]encrypted, error) {
+	doc, err := v.loadDoc()
+	if err != nil {
+		return nil, err
+	}
+	return doc.Entries, nil
+}
+
+func (v *Vault) saveDoc(doc vaultDoc) error {
+	doc.Version = 1
+	if doc.Entries == nil {
+		doc.Entries = map[string]encrypted{}
+	}
 	if err := os.MkdirAll(filepath.Dir(v.path), 0o700); err != nil {
 		return err
 	}
-	b, err := json.Marshal(entries)
+	b, err := json.Marshal(doc)
 	if err != nil {
 		return err
 	}

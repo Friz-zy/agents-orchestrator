@@ -86,6 +86,7 @@ type Phase1 struct {
 	ListApprovals   *application.ListApprovals
 	ListArtifacts   *application.ListArtifacts
 	AttachSession   *application.AttachSession
+	Secrets         *application.SecretManager
 }
 
 // Open ensures the data directory exists, opens the SQLite store (running
@@ -191,6 +192,7 @@ func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
 		ListApprovals:   application.NewListApprovals(store),
 		ListArtifacts:   application.NewListArtifacts(store),
 		AttachSession:   application.NewAttachSession(store, attacher),
+		Secrets:         application.NewSecretManager(store, keyVault, ids, clock),
 	}
 	return p, nil
 }

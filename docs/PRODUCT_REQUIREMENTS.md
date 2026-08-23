@@ -72,7 +72,7 @@ Agents Orchestrator makes execution a first-class part of task management: every
 
 | ID | Requirement | Acceptance Criteria |
 |---|---|---|
-| P1-1 | Vault CLI commands | `agents vault put/list/rotate` for secret management. |
+| P1-1 | Vault CLI commands | `agents vault put/list/rotate` for secret management (implemented 2026-08-23: project-scoped refs, stdin-only values, audited put/rotate). |
 | P1-2 | Terminal WebSocket | Live terminal attach via WebSocket with single-use session-bound tokens. |
 | P1-3 | External secret backends | HashiCorp Vault, AWS Secrets Manager, Kubernetes secrets through `ports.SecretVault`. |
 | P1-4 | Schedules | Scheduled session execution with same audit/retry/approval semantics. |

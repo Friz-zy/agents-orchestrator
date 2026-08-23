@@ -211,6 +211,10 @@ type SecretVault interface {
 	// only operation that returns a value for injection at spawn time.
 	ValidateNoSecretMaterial(ctx context.Context, refs []domain.SecretRef, fields []string) error
 	Resolve(ctx context.Context, ref domain.SecretRef) ([]byte, error)
+	// List returns the stored secret references (scope and id only; never
+	// values or key material). It backs administrative surfaces such as the
+	// vault CLI.
+	List(ctx context.Context) ([]domain.SecretRef, error)
 }
 
 // RunnerCompletion is implemented by runners that retain a safe terminal

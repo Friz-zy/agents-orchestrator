@@ -91,6 +91,9 @@ type fakeVault struct {
 }
 
 func (v *fakeVault) Put(context.Context, domain.SecretRef, []byte) error { return nil }
+
+// List backs the administrative surface; fakes expose no references.
+func (v *fakeVault) List(context.Context) ([]domain.SecretRef, error) { return nil, nil }
 func (v *fakeVault) ValidateNoSecretMaterial(_ context.Context, refs []domain.SecretRef, fields []string) error {
 	for _, ref := range refs {
 		value, ok := v.values[ref.Scope+"/"+ref.ID]

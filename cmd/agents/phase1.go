@@ -5,8 +5,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 
 	"github.com/rzv/agents-orchestrator/internal/application"
@@ -485,4 +488,85 @@ func printSession(s domain.Session) {
 		fmt.Printf("  predecessor: %s\n", *s.PredecessorID)
 	}
 	fmt.Printf("  version:  %d\n", s.Version)
+}
+
+func runVault(args []string, dataDir string) {
+	if len(args) < 1 {
+		fatal("usage: agents vault put|rotate --project <id> --id <name>  (value on stdin)\n       agents vault list --project <id>")
+	}
+	switch args[0] {
+	case "put":
+		runVaultPut(args[1:], dataDir, false)
+	case "rotate":
+		runVaultPut(args[1:], dataDir, true)
+	case "list":
+		runVaultList(args[1:], dataDir)
+	default:
+		fatal("unknown vault subcommand %q; available: put, rotate, list", args[0])
+	}
+}
+
+// readSecretStdin reads the secret value from stdin and strips exactly one
+// trailing newline so `printf 'x\n' |` and `printf 'x' |` behave the same.
+// The value is never echoed back.
+func readSecretStdin() ([]byte, error) {
+	value, err := io.ReadAll(os.Stdin)
+	if err != nil {
+		return nil, fmt.Errorf("read stdin: %w", err)
+	}
+	value = bytes.TrimSuffix(value, []byte("\n"))
+	value = bytes.TrimSuffix(value, []byte("\r"))
+	if len(value) == 0 {
+		return nil, fmt.Errorf("secret value on stdin must not be empty")
+	}
+	return value, nil
+}
+
+func runVaultPut(args []string, dataDir string, rotate bool) {
+	fs := parseFlags(args)
+	p1 := openPhase1(dataDir)
+	defer p1.Store.Close()
+
+	projectID := domain.ID(fs.must("project"))
+	secretID := fs.must("id")
+	actor, _ := fs.get("actor")
+
+	value, err := readSecretStdin()
+	if err != nil {
+		fatal("%v", err)
+	}
+
+	input := application.PutSecretInput{ProjectID: projectID, SecretID: secretID, Value: value, Actor: actor}
+	var stored application.StoredSecret
+	verb := "stored"
+	if rotate {
+		stored, err = p1.Secrets.RotateSecret(context.Background(), input)
+		verb = "rotated"
+	} else {
+		stored, err = p1.Secrets.PutSecret(context.Background(), input)
+	}
+	if err != nil {
+		fatal("%v", err)
+	}
+	fmt.Printf("%s secret %s in scope %s\n", verb, stored.Ref.ID, stored.Ref.Scope)
+}
+
+func runVaultList(args []string, dataDir string) {
+	fs := parseFlags(args)
+	p1 := openPhase1(dataDir)
+	defer p1.Store.Close()
+
+	refs, err := p1.Secrets.ListSecrets(context.Background(), application.ListSecretsInput{
+		ProjectID: domain.ID(fs.must("project")),
+	})
+	if err != nil {
+		fatal("%v", err)
+	}
+	if len(refs) == 0 {
+		fmt.Println("no secrets for this project")
+		return
+	}
+	for _, ref := range refs {
+		fmt.Printf("id=%s scope=%s\n", ref.ID, ref.Scope)
+	}
 }

@@ -117,6 +117,20 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Vault CLI
+
+- **`agents vault put|rotate`**: store or rotate a project-scoped secret with
+  the value supplied on stdin only (single trailing newline stripped). The
+  value is never echoed, logged, or audited; secret ids may not contain `:`.
+- **`agents vault list`**: project-scoped reference listing (scope + id only).
+- **Rotation fails closed** for unknown references so typos cannot create
+  material under the rotation verb.
+- **Audit events** `secret.stored` / `secret.rotated` carry reference metadata
+  only. Known ceiling: the file-backed vault and SQLite audit cannot share one
+  transaction; mutation is written first and documented in the use case.
+- Vault storage upgraded to a versioned document with an explicit ref index;
+  pre-release bare-map vaults still load.
+
 ## Security Regression Suite
 
 - 15 cross-phase integration tests covering: exhaustive Task/Session transition

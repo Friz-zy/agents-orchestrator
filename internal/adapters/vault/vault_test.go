@@ -177,15 +177,15 @@ func TestValidateFailsClosedOnTamper(t *testing.T) {
 	tamper := func(name string, fn func(e *encrypted)) {
 		t.Helper()
 		v.mu.Lock()
-		entries, err := v.load()
+		doc, err := v.loadDoc()
 		v.mu.Unlock()
 		if err != nil {
 			t.Fatal(err)
 		}
-		e := entries[key(ref)]
+		e := doc.Entries[key(ref)]
 		fn(&e)
-		entries[key(ref)] = e
-		if err := v.save(entries); err != nil {
+		doc.Entries[key(ref)] = e
+		if err := v.saveDoc(doc); err != nil {
 			t.Fatal(err)
 		}
 		err = v.ValidateNoSecretMaterial(ctx, refs, []string{"safe"})
@@ -196,32 +196,35 @@ func TestValidateFailsClosedOnTamper(t *testing.T) {
 	tamper("manifest", func(e *encrypted) { e.Manifest = "deadbeef" })
 	// Restore correct manifest for subsequent tamper tests.
 	v.mu.Lock()
-	entries, _ := v.load()
+	restoreDoc, _ := v.loadDoc()
 	v.mu.Unlock()
-	orig := entries[key(ref)]
+	orig := restoreDoc.Entries[key(ref)]
+	saveOriginal := func() {
+		t.Helper()
+		v.mu.Lock()
+		doc, err := v.loadDoc()
+		v.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc.Entries[key(ref)] = orig
+		if err := v.saveDoc(doc); err != nil {
+			t.Fatal(err)
+		}
+	}
 	_ = root
 	tamper("fingerprint-digest", func(e *encrypted) {
 		if len(e.Fingerprints) > 0 {
 			e.Fingerprints[0].Digest = "00"
 		}
 	})
-	// Restore.
-	v.mu.Lock()
-	entries, _ = v.load()
-	v.mu.Unlock()
-	entries[key(ref)] = orig
-	_ = v.save(entries)
+	saveOriginal()
 	tamper("fingerprint-length", func(e *encrypted) {
 		if len(e.Fingerprints) > 0 {
 			e.Fingerprints[0].Length = 999
 		}
 	})
-	// Restore.
-	v.mu.Lock()
-	entries, _ = v.load()
-	v.mu.Unlock()
-	entries[key(ref)] = orig
-	_ = v.save(entries)
+	saveOriginal()
 	tamper("ciphertext", func(e *encrypted) { e.Ciphertext = "00" })
 }
 
@@ -332,13 +335,13 @@ func TestValidateMissingFingerprintsFailsClosed(t *testing.T) {
 	}
 	// Strip fingerprint metadata to simulate a legacy record.
 	v.mu.Lock()
-	entries, _ := v.load()
+	doc, _ := v.loadDoc()
 	v.mu.Unlock()
-	e := entries[key(ref)]
+	e := doc.Entries[key(ref)]
 	e.Fingerprints = nil
 	e.Manifest = ""
-	entries[key(ref)] = e
-	if err := v.save(entries); err != nil {
+	doc.Entries[key(ref)] = e
+	if err := v.saveDoc(doc); err != nil {
 		t.Fatal(err)
 	}
 	err := v.ValidateNoSecretMaterial(context.Background(), []domain.SecretRef{ref}, []string{"safe"})
