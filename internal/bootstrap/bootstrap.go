@@ -223,7 +223,8 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 		}
 		p.ProxyRegistry = registry
 		p.ProxyKeys = application.NewProxyKeyService(store, ids, clock)
-		p.ProxyGateway = application.NewGateway(store, ids, clock, p.ProxyKeys, registry)
+		p.ProxyGateway = application.NewGateway(store, ids, clock, p.ProxyKeys, registry,
+			application.NewAccounting(store, clock))
 	}
 	return p, nil
 }

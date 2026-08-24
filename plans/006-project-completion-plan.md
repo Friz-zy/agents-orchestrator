@@ -154,7 +154,11 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   раз), скоуп по алиасам/прямым парам, rate limit per-key, OpenAI error
   envelopes; совместимость-цель — клиенты opencode/kilocode через base_url
   override; streaming → 501 до 5.3.
-- Эпик продолжается стадиями 5.3–5.5 как отдельные фазы: 5.1 provider
+- **16. Proxy Stage 5.3 — выполнен**: SSE-стриминг (канонические чанки +
+  interrupted-stream контракт), append-only proxy_usage (миграция v9),
+  бюджеты budget_nano с pre-dispatch проверкой; ceilings задокументированы
+  (pricing-каталоги и provider-side квоты — следующие шаги).
+- Эпик продолжается стадиями 5.4–5.5 как отдельные фазы: 5.1 provider
   registry+credentials, 5.2 client API+keys, 5.3 routing/accounting,
   5.4 records/metrics, 5.5 MCP gateway.
 - **14. Proxy Stage 5.1 — выполнен**: ветка stage51-openaicompat-wip слита;

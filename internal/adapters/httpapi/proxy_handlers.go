@@ -140,8 +140,7 @@ func (s *Server) handleProxyChatCompletions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if wire.Stream {
-		writeOpenAIError(w, http.StatusNotImplemented, "invalid_request_error", "streaming_unavailable",
-			"streaming arrives with Stage 5.3; non-streaming only in this compatibility slice")
+		s.handleProxyChatCompletionsStream(w, r, gateway, wire)
 		return
 	}
 	messages := make([]ports.ProxyMessage, 0, len(wire.Messages))
@@ -184,4 +183,90 @@ func (s *Server) proxy() (*application.Gateway, *application.ProxyRegistry) {
 		return nil, nil
 	}
 	return s.p1.ProxyGateway, s.p1.ProxyRegistry
+}
+
+// handleProxyChatCompletionsStream writes the SSE body for stream:true
+// requests using the canonical chat.completion.chunk wire format. Failover is
+// owned by the gateway; once deltas were forwarded, an interruption becomes a
+// documented error event followed by [DONE] (no silent replay).
+func (s *Server) handleProxyChatCompletionsStream(w http.ResponseWriter, r *http.Request,
+	gateway *application.Gateway, wire chatCompletionRequest) {
+
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeOpenAIError(w, http.StatusInternalServerError, "internal_error", "no_flusher",
+			"streaming unsupported by this connection")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	sendChunk := func(payload map[string]any) error {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return err
+		}
+		if _, err := io.WriteString(w, "data: "+string(data)+"\n\n"); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+	chunkBase := func() map[string]any {
+		return map[string]any{"object": "chat.completion.chunk"}
+	}
+
+	result, streamErr := gateway.StreamComplete(r.Context(), bearerKey(r),
+		application.ChatRequest{Model: wire.Model,
+			Messages:        messagesFromWire(wire),
+			MaxOutputTokens: wire.MaxTokens},
+		func(delta string) error {
+			payload := chunkBase()
+			payload["choices"] = []map[string]any{{"index": 0,
+				"delta": map[string]string{"content": delta}}}
+			return sendChunk(payload)
+		})
+	if result != nil {
+		base := chunkBase()
+		base["id"] = "chatcmpl-" + strings.TrimPrefix(result.CorrelationID, "corr-")
+		base["model"] = result.Provider + "/" + result.Model
+		if streamErr == nil {
+			final := chunkBase()
+			final["id"] = base["id"]
+			final["model"] = base["model"]
+			final["choices"] = []map[string]any{{"index": 0,
+				"delta":         map[string]string{},
+				"finish_reason": "stop"}}
+			_ = sendChunk(final)
+		}
+	}
+	if streamErr != nil {
+		var terminal *domain.ProxyTerminalError
+		if errors.As(streamErr, &terminal) {
+			errPayload := map[string]any{"error": map[string]string{
+				"message": terminal.Message,
+				"type":    "proxy_error",
+				"code":    string(terminal.Code),
+			}}
+			if data, jerr := json.Marshal(errPayload); jerr == nil {
+				_, _ = io.WriteString(w, "data: "+string(data)+"\n\n")
+			}
+		} else {
+			writeOpenAIError(w, http.StatusInternalServerError, "internal_error", "internal",
+				"unexpected gateway failure")
+			return
+		}
+	}
+	io.WriteString(w, "data: [DONE]\n\n")
+	flusher.Flush()
+}
+
+func messagesFromWire(wire chatCompletionRequest) []ports.ProxyMessage {
+	messages := make([]ports.ProxyMessage, 0, len(wire.Messages))
+	for _, m := range wire.Messages {
+		messages = append(messages, ports.ProxyMessage{Role: m.Role, Content: m.Content})
+	}
+	return messages
 }

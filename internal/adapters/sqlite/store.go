@@ -742,10 +742,10 @@ func proxyKeyRow(ctx context.Context, q queryer, id string) (domain.ProxyClientK
 	var k domain.ProxyClientKey
 	var projectScope, revokedAt sql.NullString
 	err := q.QueryRowContext(ctx, `
-SELECT id, principal, key_hash, prefix, aliases, COALESCE(project_scope,''), rate_per_min, status, created_at, COALESCE(revoked_at,'')
+SELECT id, principal, key_hash, prefix, aliases, COALESCE(project_scope,''), rate_per_min, budget_nano, status, created_at, COALESCE(revoked_at,'')
 FROM proxy_client_keys WHERE id = ?`, id).
 		Scan(&k.ID, &k.Principal, &k.KeyHash, &k.Prefix, &k.Aliases, &projectScope,
-			&k.RatePerMin, &k.Status, &k.CreatedAt, &revokedAt)
+			&k.RatePerMin, &k.BudgetNano, &k.Status, &k.CreatedAt, &revokedAt)
 	if err != nil {
 		return domain.ProxyClientKey{}, mapQueryErr(err, "proxy client key")
 	}
@@ -832,14 +832,62 @@ func (t *txn) CreateProxyClientKey(ctx context.Context, k domain.ProxyClientKey)
 		return mapExecErr(fmt.Errorf("invalid proxy client key: %w", err), "proxy client key")
 	}
 	_, err := t.db.ExecContext(ctx, `
-INSERT INTO proxy_client_keys (id, principal, key_hash, prefix, aliases, project_scope, rate_per_min, status, created_at, revoked_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO proxy_client_keys (id, principal, key_hash, prefix, aliases, project_scope, rate_per_min, budget_nano, status, created_at, revoked_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		k.ID, k.Principal, k.KeyHash, k.Prefix, k.Aliases, k.ProjectScope,
-		k.RatePerMin, k.Status, k.CreatedAt, k.RevokedAt)
+		k.RatePerMin, k.BudgetNano, k.Status, k.CreatedAt, k.RevokedAt)
 	if err != nil {
 		return mapExecErr(err, "proxy client key")
 	}
 	return nil
+}
+
+// SpentNano sums recorded usage cost for one principal. Unpriced attempts
+// contribute zero until pricing lands (ADR-016 note in ROADMAP Phase 5.3).
+func (s *Store) SpentNano(ctx context.Context, principal string) (int64, error) {
+	var spent int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(cost_nano),0) FROM proxy_usage WHERE principal = ?`, principal).Scan(&spent)
+	if err != nil {
+		return 0, fmt.Errorf("sqlite: sum proxy usage: %w", err)
+	}
+	return spent, nil
+}
+
+func (t *txn) SpentNano(ctx context.Context, principal string) (int64, error) {
+	var spent int64
+	err := t.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(cost_nano),0) FROM proxy_usage WHERE principal = ?`, principal).Scan(&spent)
+	if err != nil {
+		return 0, fmt.Errorf("sqlite: sum proxy usage: %w", err)
+	}
+	return spent, nil
+}
+
+// RecordProxyUsage appends one accounting row. Validation mirrors the domain
+// invariant set so nothing unpriced-and-unmarked or NUL-bearing persists.
+func (t *txn) RecordProxyUsage(ctx context.Context, r domain.ProxyUsageRecord, createdAt time.Time) error {
+	if err := domain.ValidateProxyUsageRecord(r); err != nil {
+		return mapExecErr(fmt.Errorf("invalid proxy usage: %w", err), "proxy usage")
+	}
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO proxy_usage (correlation_id, principal, provider, model, alias, status, input_tokens, output_tokens, cached_tokens, latency_ms, cost_nano, cost_estimated, attempt, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.CorrelationID, r.ClientPrincipal, r.Provider, r.Model, r.Alias, r.Status,
+		r.InputTokens, r.OutputTokens, r.CachedTokens, r.LatencyMillis,
+		r.CostEstimateNano, boolToInt(r.CostEstimated), r.RetryAttempt,
+		createdAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return mapExecErr(err, "proxy usage")
+	}
+	return nil
+}
+
+func boolToInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // RevokeProxyClientKey flips an ACTIVE key to revoked; the update is a no-op

@@ -94,6 +94,12 @@ type ProviderInvocationResult struct {
 	UsageReported bool // false ⇒ any recorded cost must be marked estimated
 }
 
+// RetryableClassifier lets routing layers ask whether a provider failure is
+// worth failing over for, without leaking upstream diagnostics.
+type RetryableClassifier interface {
+	Retryable() bool
+}
+
 // ProviderInvoker performs validated non-streaming invocations against one
 // configured provider connection. Implementations classify failures into the
 // domain.ProxyErrorCode taxonomy and never surface raw upstream bodies.

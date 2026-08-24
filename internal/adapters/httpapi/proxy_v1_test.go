@@ -3,11 +3,13 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rzv/agents-orchestrator/internal/adapters/idgen"
 	"github.com/rzv/agents-orchestrator/internal/adapters/openaicompat"
@@ -26,10 +28,23 @@ func TestProxyV1Endpoints(t *testing.T) {
 		if r.URL.Path != "/chat/completions" {
 			t.Errorf("upstream path = %q", r.URL.Path)
 		}
-		var body map[string]any
+		var body struct {
+			Model  string `json:"model"`
+			Stream bool   `json:"stream"`
+		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		if body["model"] != "m-1" {
-			t.Errorf("upstream model = %v", body["model"])
+		if body.Model != "m-1" {
+			t.Errorf("upstream model = %v", body.Model)
+		}
+		if body.Stream {
+			w.Header().Set("Content-Type", "text/event-stream")
+			if f, ok := w.(http.Flusher); ok {
+				w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"gateway says hi\"}}]}\n\n"))
+				f.Flush()
+				w.Write([]byte("data: [DONE]\n\n"))
+				f.Flush()
+			}
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Write([]byte(`{"choices":[{"message":{"content":"gateway says hi"}}],
@@ -63,7 +78,7 @@ func TestProxyV1Endpoints(t *testing.T) {
 	vault.values[ref] = []byte("httpapi-e2e-upstream-secret")
 
 	keys := application.NewProxyKeyService(store, idgen.NewGenerator(), idgen.NewClock())
-	gateway := application.NewGateway(store, idgen.NewGenerator(), idgen.NewClock(), keys, registry)
+	gateway := application.NewGateway(store, idgen.NewGenerator(), idgen.NewClock(), keys, registry, nil)
 	p1 := &bootstrap.Phase1{ProxyRegistry: registry, ProxyKeys: keys, ProxyGateway: gateway}
 
 	httpSrv := httptest.NewServer(New(p1, "127.0.0.1:0", nil).Handler())
@@ -151,19 +166,96 @@ func TestProxyV1Endpoints(t *testing.T) {
 		t.Fatalf("bad key envelope wrong: status=%d %+v", resp.StatusCode, envelope)
 	}
 
-	// Streaming is explicitly outside this compatibility slice.
+	// Streaming returns canonical chat.completion.chunk deltas and [DONE].
 	streamReq, _ := http.NewRequest("POST", httpSrv.URL+"/v1/chat/completions",
-		strings.NewReader(`{"model":"senior","messages":[{"role":"user","content":"x"}],"stream":true}`))
+		strings.NewReader(`{"model":"senior","messages":[{"role":"user","content":"hi"}],"stream":true}`))
 	streamReq.Header.Set("Authorization", "Bearer "+issued.Plaintext)
 	streamReq.Header.Set("Content-Type", "application/json")
 	resp, err = http.DefaultClient.Do(streamReq)
 	if err != nil {
 		t.Fatal(err)
 	}
+	sseBody, _ := io.ReadAll(resp.Body)
 	resp.Body.Close()
-	if resp.StatusCode != http.StatusNotImplemented {
-		t.Fatalf("streaming guard status = %d", resp.StatusCode)
+	if resp.StatusCode != 200 {
+		t.Logf("stream failure body: %s", string(sseBody))
 	}
+	if resp.StatusCode != 200 || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		t.Fatalf("stream status/content-type wrong: %d %q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	body := string(sseBody)
+	if !strings.Contains(body, `"object":"chat.completion.chunk"`) ||
+		!strings.Contains(body, `"content":"gateway says hi"`) ||
+		!strings.Contains(body, `"finish_reason":"stop"`) ||
+		!strings.Contains(body, "data: [DONE]") {
+		t.Fatalf("stream body missing expected frames:\n%s", body)
+	}
+
+	// Upstream break before [DONE]: documented error event then [DONE], no
+	// silent replay (ADR-017 rule).
+	// Broken upstream: one valid delta, then a malformed SSE payload. The
+	// adapter flags abnormal termination; with deltas already delivered the
+	// gateway must surface stream_interrupted instead of replaying.
+	brokenUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\"par\"}}]}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		io.WriteString(w, "data: not-json-at-all\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+	}))
+	defer brokenUpstream.Close()
+	brokenBase := brokenUpstream.URL
+
+	registry.SeedFromConfig(ctx, []application.ConfiguredProvider{{
+		Name: "broken", BaseURL: brokenBase, Enabled: true,
+		CredentialRef: domain.SecretRef{Scope: "project:p", ID: "k"},
+		Invoker:       mustInvokerFull(t, brokenBase),
+		Streamer:      mustStreamerFull(t, brokenBase),
+	}})
+	registry.SeedAliases(map[string][]ports.RoutingCandidate{
+		"fragile": {{Provider: "broken", Model: "m-1"}},
+	})
+	streamReq2, _ := http.NewRequest("POST", httpSrv.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"fragile","messages":[{"role":"user","content":"x"}],"stream":true}`))
+	streamReq2.Header.Set("Authorization", "Bearer "+issued.Plaintext)
+	streamReq2.Header.Set("Content-Type", "application/json")
+	brokenStart := time.Now()
+	resp2, err := http.DefaultClient.Do(streamReq2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	brokenBody, _ := io.ReadAll(resp2.Body)
+	t.Logf("broken stream elapsed=%s", time.Since(brokenStart))
+	resp2.Body.Close()
+	if resp2.StatusCode != 200 {
+		t.Fatalf("interrupted stream status = %d", resp2.StatusCode)
+	}
+	if !strings.Contains(string(brokenBody), "proxy_error") ||
+		!strings.Contains(string(brokenBody), "data: [DONE]") {
+		t.Fatalf("interrupted stream lacks error envelope/[DONE]:\n%s", brokenBody)
+	}
+}
+
+func mustInvokerFull(t *testing.T, baseURL string) ports.ProviderInvoker {
+	t.Helper()
+	inv, err := openaicompat.New(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv
+}
+
+func mustStreamerFull(t *testing.T, baseURL string) ports.StreamingProviderInvoker {
+	t.Helper()
+	inv, err := openaicompat.New(baseURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return inv
 }
 
 // fakeVaultForProxy is a minimal SecretVault double for handler tests.

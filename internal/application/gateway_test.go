@@ -63,7 +63,7 @@ func newGatewayFixture(t *testing.T, handler http.HandlerFunc) *gatewayFixture {
 	vault.values[ref] = []byte("gateway-upstream-secret")
 
 	keys := application.NewProxyKeyService(store, idgen.NewGenerator(), idgen.NewClock())
-	gateway := application.NewGateway(store, idgen.NewGenerator(), idgen.NewClock(), keys, registry)
+	gateway := application.NewGateway(store, idgen.NewGenerator(), idgen.NewClock(), keys, registry, nil)
 	return &gatewayFixture{gateway: gateway, keys: keys, registry: registry, store: store, vault: vault, upstreamURL: server.URL}
 }
 

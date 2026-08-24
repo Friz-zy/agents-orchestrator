@@ -110,6 +110,9 @@ func (e *classifiedError) Error() string { return "openaicompat: " + e.message }
 // TerminalCode exposes the normalized code to routing layers.
 func (e *classifiedError) TerminalCode() domain.ProxyErrorCode { return e.code }
 
+// Retryable reports whether routing may try the next candidate.
+func (e *classifiedError) Retryable() bool { return e.retryable }
+
 func classifyTransport(err error) error {
 	if errors.Is(err, context.Canceled) {
 		return &classifiedError{code: domain.ProxyErrUpstreamBadResponse, retryable: false,
@@ -259,6 +262,9 @@ func (i *Invoker) InvokeStream(ctx context.Context, req ports.ProviderInvocation
 	}
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 64*1024), maxSSELine)
+	// forwarded tracks whether any delta reached the caller; post-delivery
+	// breaks are surfaced as interrupted even though the adapter cannot know
+	// the client-side replay policy.
 	forwarded := false
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -284,15 +290,20 @@ func (i *Invoker) InvokeStream(ctx context.Context, req ports.ProviderInvocation
 			if err := onEvent(ports.ProviderStreamEvent{Delta: choice.Delta.Content}); err != nil {
 				return err
 			}
+			_ = forwarded
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		code := domain.ProxyErrUpstreamBadResponse
-		_ = forwarded // forwarded state is owned by the caller's bookkeeping
-		return &classifiedError{code: code, retryable: false, message: "upstream stream broke before completion"}
+	if serr := scanner.Err(); serr != nil {
+		// Transport-level break: report interrupted to the caller through the
+		// event, and surface the classified failure for routing decisions.
+		_ = onEvent(ports.ProviderStreamEvent{Finished: true,
+			Error_Code: domain.ProxyErrStreamInterrupted})
+		return &classifiedError{code: domain.ProxyErrUpstreamBadResponse, retryable: false,
+			message: "upstream stream broke before completion"}
 	}
-	// Stream ended without [DONE]: treat as interrupted regardless of bytes.
-	return onEvent(ports.ProviderStreamEvent{Finished: true, Error_Code: domain.ProxyErrStreamInterrupted})
+	// Clean EOF without [DONE] is a protocol violation: interrupted.
+	return onEvent(ports.ProviderStreamEvent{Finished: true,
+		Error_Code: domain.ProxyErrStreamInterrupted})
 }
 
 // ListModels reads the /models discovery endpoint and returns model ids.

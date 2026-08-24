@@ -17,6 +17,7 @@ type ProxyClientKey struct {
 	Aliases      string // '*' (all) or JSON array of alias names / "provider/model"
 	ProjectScope string // optional binding to one project
 	RatePerMin   int
+	BudgetNano   int64  // cumulative spend cap in nano-units; 0 = unlimited
 	Status       string // active | revoked
 	CreatedAt    string
 	RevokedAt    string
@@ -51,6 +52,9 @@ func ValidateProxyClientKey(k ProxyClientKey) error {
 	}
 	if k.RatePerMin <= 0 || k.RatePerMin > 10000 {
 		return errors.New("proxy key rate_per_min out of range [1,10000]")
+	}
+	if k.BudgetNano < 0 {
+		return errors.New("proxy key budget must not be negative")
 	}
 	for _, s := range []string{k.ID, k.Principal, k.Prefix, k.Aliases} {
 		if strings.ContainsRune(s, '\x00') {

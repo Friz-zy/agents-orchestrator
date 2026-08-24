@@ -23,6 +23,14 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// Flush forwards to the underlying writer so SSE streaming handlers keep
+// their incremental flush semantics through the logging wrapper.
+func (w *statusWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 // loggingMiddleware emits structured operational logs that exclude prompts,
 // secrets, and raw command environment (plan 005 §5 Phase 4 step 5).
 func (s *Server) loggingMiddleware(next http.Handler) http.Handler {

@@ -96,6 +96,8 @@ type Reader interface {
 	GetProxyClientKey(ctx context.Context, id string) (domain.ProxyClientKey, error)
 	GetProxyClientKeyByHash(ctx context.Context, keyHash string) (domain.ProxyClientKey, error)
 	ListProxyClientKeys(ctx context.Context) ([]domain.ProxyClientKey, error)
+	// SpentNano sums recorded usage cost for a principal (Phase 5.3 budgets).
+	SpentNano(ctx context.Context, principal string) (int64, error)
 }
 
 // StateWriter mutates structured state. Update*Status methods use
@@ -123,6 +125,8 @@ type StateWriter interface {
 	CreateProxyClientKey(ctx context.Context, k domain.ProxyClientKey) error
 	// RevokeProxyClientKey flips an active key to revoked with CAS semantics.
 	RevokeProxyClientKey(ctx context.Context, id string, now time.Time) error
+	// RecordProxyUsage appends one accounting row (append-only by convention).
+	RecordProxyUsage(ctx context.Context, r domain.ProxyUsageRecord, createdAt time.Time) error
 }
 
 // AuditWriter appends an immutable, hash-chained audit event inside the same

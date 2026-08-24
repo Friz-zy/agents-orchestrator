@@ -21,17 +21,21 @@ import (
 // slice serves non-streaming only — streaming endpoints arrive with 5.3's
 // accounting and the explicit interrupted-stream contract.
 type Gateway struct {
-	store    ports.Store
-	ids      ports.IDGenerator
-	clock    ports.Clock
-	keys     *ProxyKeyService
-	registry *ProxyRegistry
-	limiter  *fixedWindowLimiter
+	store      ports.Store
+	ids        ports.IDGenerator
+	clock      ports.Clock
+	keys       *ProxyKeyService
+	registry   *ProxyRegistry
+	accounting *Accounting
+	limiter    *fixedWindowLimiter
 }
 
-func NewGateway(store ports.Store, ids ports.IDGenerator, clock ports.Clock, keys *ProxyKeyService, registry *ProxyRegistry) *Gateway {
+func NewGateway(store ports.Store, ids ports.IDGenerator, clock ports.Clock, keys *ProxyKeyService, registry *ProxyRegistry, accounting *Accounting) *Gateway {
+	if accounting == nil {
+		accounting = NewAccounting(store, clock)
+	}
 	return &Gateway{store: store, ids: ids, clock: clock, keys: keys,
-		registry: registry, limiter: newFixedWindowLimiter()}
+		registry: registry, accounting: accounting, limiter: newFixedWindowLimiter()}
 }
 
 // ChatRequest is the normalized subset of the OpenAI wire format the gateway
@@ -112,6 +116,14 @@ func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) 
 			"client rate limit exceeded", correlation)
 	}
 
+	budget, err := g.accounting.Evaluate(ctx, key.Principal, key.BudgetNano)
+	if err != nil {
+		return nil, err
+	}
+	if budget.Exhausted {
+		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrBudgetExhausted,
+			"client spend budget exhausted", correlation)
+	}
 	candidates, err := g.route(key, req.Model, correlation)
 	if err != nil {
 		return nil, err
@@ -143,6 +155,17 @@ func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) 
 			MaxOutputTokens: req.MaxOutputTokens,
 		}, credential)
 		g.auditAttempt(correlation, key.Principal, req.Model, cand, res, started, attempts, invokeErr)
+		status := "ok"
+		if invokeErr != nil {
+			status = "failed"
+		}
+		_ = g.accounting.Record(ctx, domain.ProxyUsageRecord{
+			CorrelationID: correlation, Provider: cand.Provider, Model: cand.Model,
+			Alias: req.Model, ClientPrincipal: key.Principal, Status: status,
+			InputTokens: res.InputTokens, OutputTokens: res.OutputTokens,
+			CachedTokens: res.CachedTokens, LatencyMillis: res.LatencyMillis,
+			RetryAttempt: attempts,
+		})
 		if invokeErr != nil {
 			lastErr = invokeErr
 			continue
@@ -274,4 +297,123 @@ func MustTerminalErrorWithCorrelation(code domain.ProxyErrorCode, message, corre
 		panic(err)
 	}
 	return te
+}
+
+// StreamResult reports what a streaming attempt delivered.
+type StreamResult struct {
+	CorrelationID string
+	Provider      string
+	Model         string
+	Content       strings.Builder
+	InputTokens   int64
+	OutputTokens  int64
+	LatencyMillis int64
+}
+
+// StreamComplete authenticates/authorizes identically to Complete, then
+// streams the FIRST candidate that produces upstream bytes. Failover happens
+// only while nothing reached the caller; once onDelta has fired, any break is
+// returned as an interrupted-stream terminal error (ADR-017 rule) — the
+// transport layer translates it into the documented SSE error event.
+func (g *Gateway) StreamComplete(ctx context.Context, rawKey string, req ChatRequest,
+	onDelta func(string) error) (*StreamResult, error) {
+
+	key, err := g.keys.Authenticate(ctx, rawKey)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnauthorized, ErrProxyKeyInvalid)
+	}
+	correlation := newCorrelationID(g.ids)
+	if !key.AliasAllowed(req.Model) {
+		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrAliasUnauthorized,
+			"model or alias outside client scope", correlation)
+	}
+	if err := g.limiter.allow(key.ID, key.RatePerMin); err != nil {
+		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrRateLimitedClient,
+			"client rate limit exceeded", correlation)
+	}
+	budget, err := g.accounting.Evaluate(ctx, key.Principal, key.BudgetNano)
+	if err != nil {
+		return nil, err
+	}
+	if budget.Exhausted {
+		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrBudgetExhausted,
+			"client spend budget exhausted", correlation)
+	}
+	candidates, err := g.route(key, req.Model, correlation)
+	if err != nil {
+		return nil, err
+	}
+
+	attempts := 0
+	var lastErr error
+	for _, cand := range candidates {
+		attempts++
+		credential, _, credErr := g.registry.CredentialFor(ctx, cand.Provider)
+		if credErr != nil {
+			lastErr = credErr
+			continue
+		}
+		streamer, sErr := g.registry.StreamerFor(cand.Provider)
+		if sErr != nil {
+			lastErr = sErr
+			continue
+		}
+		started := time.Now()
+		result := &StreamResult{CorrelationID: correlation, Provider: cand.Provider,
+			Model: cand.Model, Content: strings.Builder{}}
+		forwarded := false
+		invokeErr := streamer.InvokeStream(ctx, ports.ProviderInvocationRequest{
+			CorrelationID:   correlation,
+			Provider:        cand.Provider,
+			Model:           cand.Model,
+			ClientPrincipal: key.Principal,
+			Messages:        append([]ports.ProxyMessage(nil), req.Messages...),
+			MaxOutputTokens: req.MaxOutputTokens,
+		}, credential, func(ev ports.ProviderStreamEvent) error {
+			if ev.Error_Code != "" {
+				// Any adapter-signalled break ends the stream; the forwarded
+				// check below decides the terminal shape.
+				return errors.New("stream ended abnormally")
+			}
+			if ev.Delta == "" {
+				return nil
+			}
+			if !forwarded {
+				forwarded = true // failover window closes here (ADR-017)
+			}
+			result.Content.WriteString(ev.Delta)
+			return onDelta(ev.Delta)
+		})
+		g.auditAttempt(correlation, key.Principal, req.Model, cand,
+			ports.ProviderInvocationResult{}, started, attempts, invokeErr)
+		status := "ok"
+		if invokeErr != nil {
+			status = "interrupted"
+			// Once any delta reached the caller the response is committed:
+			// surface the documented interrupted-stream error instead of
+			// replaying or misclassifying (ADR-017).
+			if result.Content.Len() > 0 {
+				return result, MustTerminalErrorWithCorrelation(
+					domain.ProxyErrStreamInterrupted,
+					"upstream stream interrupted after delivery started", correlation)
+			}
+			var rc ports.RetryableClassifier
+			if errors.As(invokeErr, &rc) && rc.Retryable() {
+				lastErr = invokeErr
+				continue // pre-byte failure: next candidate allowed
+			}
+		}
+		_ = g.accounting.Record(ctx, domain.ProxyUsageRecord{
+			CorrelationID: correlation, Provider: cand.Provider, Model: cand.Model,
+			Alias: req.Model, ClientPrincipal: key.Principal, Status: status,
+			LatencyMillis: time.Since(started).Milliseconds(), RetryAttempt: attempts,
+		})
+		if invokeErr != nil {
+			return result, terminalFrom(invokeErr, correlation)
+		}
+		result.LatencyMillis = time.Since(started).Milliseconds()
+		return result, nil
+	}
+	g.auditExhausted(correlation, key.Principal, req.Model, attempts)
+	return nil, terminalFrom(lastErr, correlation)
 }

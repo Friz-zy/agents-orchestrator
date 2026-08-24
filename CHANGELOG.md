@@ -158,6 +158,25 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## Provider Proxy Stage 5.3 — Streaming, Accounting, Budgets
+
+- **SSE streaming**: POST /v1/chat/completions with stream:true emits
+  canonical chat.completion.chunk deltas, a finish_reason=stop frame and
+  [DONE]. Any upstream termination without [DONE] — malformed payload,
+  transport break, hard abort — surfaces the documented stream_interrupted
+  error event followed by [DONE]; no silent replay after the first byte
+  (failover happens only while nothing was forwarded).
+- **Durable accounting**: every attempt records provider/model/alias/
+  principal/status/tokens/latency into append-only proxy_usage (migration
+  v9); unpriced attempts carry zero cost with the estimate-honesty flag
+  intact. Pricing catalogs and provider-side token-window/concurrency quotas
+  are explicit follow-ups.
+- **Client budgets**: keys gain budget_nano (0 = unlimited); the gateway
+  rejects requests once cumulative recorded spend reaches the cap
+  (budget_exhausted terminal). Known ceiling: without per-request price
+  estimates there is nothing meaningful to reserve atomically yet — the
+  concurrent-first-request overshoot window is documented in code.
+
 ## Provider Proxy Stage 5.2 — Client API And Keys
 
 - **Gateway client keys**: `agentsk_…` credentials with verifier-only storage
