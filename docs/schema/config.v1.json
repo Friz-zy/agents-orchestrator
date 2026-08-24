@@ -71,6 +71,54 @@
         "max_request_bytes": {
           "type": "integer"
         },
+        "mcp_servers": {
+          "items": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "allowed_tools": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "command": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "credential_ref": {
+                "type": "object"
+              },
+              "enabled": {
+                "type": "boolean"
+              },
+              "name": {
+                "type": "string"
+              },
+              "project_scope": {
+                "type": "string"
+              },
+              "transport": {
+                "enum": [
+                  "stdio",
+                  "http"
+                ],
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "transport"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
         "metrics_enabled": {
           "type": "boolean"
         },

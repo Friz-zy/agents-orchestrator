@@ -515,3 +515,12 @@ func redactWithValues(values [][]byte, text string) string {
 	r := domain.NewRedactor(values)
 	return string(append(r.Write([]byte(text)), r.Close()...))
 }
+
+// MCPCallAuthorizer lets the HTTP layer validate scope/binding against the
+// registry without importing it into the transport package's dependency set
+// beyond what bootstrap already wires.
+type MCPCallAuthorizer interface {
+	AuthorizeServer(ctx context.Context, principal string, serverName string) error
+	ToolAllowed(serverName string, tool string) bool
+	Enabled(serverName string) bool
+}

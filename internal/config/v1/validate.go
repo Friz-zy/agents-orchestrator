@@ -277,5 +277,54 @@ func validateProxy(p ProxyConfig) error {
 	if p.MaxRequestBytes < 0 {
 		return fmt.Errorf("provider_proxy: max_request_bytes must not be negative")
 	}
+	serverNames := map[string]bool{}
+	for _, srv := range p.MCPServers {
+		if err := validateMCPServer(srv, serverNames); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateMCPServer(srv ProxyMCPServerConfig, known map[string]bool) error {
+	name := strings.TrimSpace(srv.Name)
+	if name == "" {
+		return fmt.Errorf("mcp_servers: name must not be empty")
+	}
+	if known[name] {
+		return fmt.Errorf("mcp_servers: duplicate server %q", name)
+	}
+	known[name] = true
+	switch srv.Transport {
+	case "stdio":
+		if len(srv.Command) == 0 || strings.TrimSpace(srv.Command[0]) == "" {
+			return fmt.Errorf("mcp_servers: server %q: command argv is required for stdio transport", name)
+		}
+		for _, arg := range srv.Command {
+			if strings.ContainsRune(arg, '\x00') {
+				return fmt.Errorf("mcp_servers: server %q: command contains NUL", name)
+			}
+		}
+		if srv.URL != "" {
+			return fmt.Errorf("mcp_servers: server %q: url is invalid for stdio transport", name)
+		}
+	case "http":
+		if len(srv.Command) > 0 {
+			return fmt.Errorf("mcp_servers: server %q: command is invalid for http transport", name)
+		}
+		if !strings.HasPrefix(srv.URL, "https://") && !isLoopbackHTTPBase(srv.URL) {
+			return fmt.Errorf("mcp_servers: server %q: url must use https (or http on a loopback host)", name)
+		}
+	default:
+		return fmt.Errorf("mcp_servers: server %q: transport %q is not supported; use stdio or http", name, srv.Transport)
+	}
+	for _, tool := range srv.AllowedTools {
+		if !domain.ValidReferenceToken(tool) {
+			return fmt.Errorf("mcp_servers: server %q: tool reference %q invalid", name, tool)
+		}
+	}
+	if srv.CredentialRef != nil && srv.Transport != "http" {
+		return fmt.Errorf("mcp_servers: server %q: credential_ref requires the http transport", name)
+	}
 	return nil
 }

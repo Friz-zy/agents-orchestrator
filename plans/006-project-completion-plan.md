@@ -162,7 +162,15 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   dispatch-креденшелов (миграция v10), /v1/usage + admin usage view +
   `agents proxy usage`, opt-in Prometheus /metrics с bounded labels,
   docs/RUNBOOKS.md.
-- Эпик продолжается стадией 5.5 (MCP gateway) как отдельной фазой. 5.1 provider
+- **18. Proxy Stage 5.5 — выполнен**: статический allowlist реестр MCP
+  серверов (project-scoped), stdlib JSON-RPC клиент stdio/http, явные
+  capability-декларации с фильтрацией на выдаче и положительным
+  инструментовским allowlist на вызовах; аудит + метрики + rate limit как у
+  моделей; CLI `agents proxy mcp list`. **Эпик AI Provider Proxy & MCP
+  Gateway завершён полностью.**
+- Остальной роадмап (schedules, external backends, DAG, RBAC/OIDC, PM
+  integration, K8s/Scion, SIEM, browser UI) требует внешних сервисов либо
+  отдельных продуктовых решений — остаётся deferred по ROADMAP. 5.1 provider
   registry+credentials, 5.2 client API+keys, 5.3 routing/accounting,
   5.4 records/metrics, 5.5 MCP gateway.
 - **14. Proxy Stage 5.1 — выполнен**: ветка stage51-openaicompat-wip слита;

@@ -150,3 +150,54 @@ func TestProxyConfigLoopbackHTTPAllowed(t *testing.T) {
 		t.Fatalf("external http accepted: %v", err)
 	}
 }
+
+func TestMCPServerConfigValidation(t *testing.T) {
+	base := `
+version: 1
+node:
+  operator: local
+runner:
+  type: shell
+  timeout: 1h
+provider_proxy:
+  enabled: true
+  mcp_servers:
+    - name: fs
+      transport: stdio
+      command: ["/usr/local/bin/fs-mcp"]
+      project_scope: "project:proj_x"
+      allowed_tools: ["read_file", "write_file"]
+`
+	cfg, err := DecodeYAMLStrict([]byte(base))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("valid stdio server rejected: %v", err)
+	}
+
+	// url on stdio transport is a configuration error.
+	badURL := strings.Replace(base, `command: ["/usr/local/bin/fs-mcp"]`,
+		"command: [x]\n      url: https://x.example", 1)
+	cfg, _ = DecodeYAMLStrict([]byte(badURL))
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "invalid for stdio") {
+		t.Fatalf("stdio+url accepted: %v", err)
+	}
+
+	// http transport requires an https (or loopback) URL.
+	httpSrv := strings.Replace(strings.Replace(base,
+		"transport: stdio", "transport: http", 1),
+		`command: ["/usr/local/bin/fs-mcp"]`, "url: http://api.example.com", 1)
+	cfg, _ = DecodeYAMLStrict([]byte(httpSrv))
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "must use https") {
+		t.Fatalf("external http mcp accepted: %v", err)
+	}
+
+	loopback := strings.Replace(strings.Replace(base,
+		"transport: stdio", "transport: http", 1),
+		`command: ["/usr/local/bin/fs-mcp"]`, "url: http://127.0.0.1:8080", 1)
+	cfg, _ = DecodeYAMLStrict([]byte(loopback))
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("loopback http mcp rejected: %v", err)
+	}
+}

@@ -94,6 +94,7 @@ type Phase1 struct {
 	Run             *application.FastRun
 	Continuation    *application.Continuation
 	ProxyRegistry   *application.ProxyRegistry
+	MCPRegistry     *application.MCPServerRegistry
 	ProxyKeys       *application.ProxyKeyService
 	ProxyGateway    *application.Gateway
 	ProxyMetrics    *application.ProxyMetrics
@@ -218,6 +219,22 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 	p.Continuation = application.NewContinuation(store, ids, clock,
 		p.ReadLogs, p.ListArtifacts)
 	if cfg.Proxy.Enabled {
+		mcpRegistry := application.NewMCPServerRegistry(store, ids, clock)
+		for _, mc := range cfg.Proxy.MCPServers {
+			var credential []byte
+			if mc.CredentialRef != nil {
+				ref := domain.SecretRef{Scope: mc.CredentialRef.Scope, ID: mc.CredentialRef.ID}
+				credential, _ = keyVault.Resolve(context.Background(), ref)
+			}
+			if err := mcpRegistry.SeedFromConfig(ctx, []application.ConfiguredMCPServer{{
+				Name: mc.Name, Transport: mc.Transport, Command: mc.Command,
+				URL: mc.URL, Credential: credential, ProjectScope: mc.ProjectScope,
+				AllowedTools: mc.AllowedTools, Enabled: mc.Enabled,
+			}}); err != nil {
+				return nil, fmt.Errorf("bootstrap: mcp registry: %w", err)
+			}
+		}
+		p.MCPRegistry = mcpRegistry
 		var proxyMetrics *application.ProxyMetrics
 		if cfg.Proxy.MetricsEnabled {
 			proxyMetrics = application.NewProxyMetrics()

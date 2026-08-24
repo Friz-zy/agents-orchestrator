@@ -393,3 +393,122 @@ func TestProxyUsageAndMetricsEndpoints(t *testing.T) {
 		r2.Body.Close()
 	}
 }
+
+// TestProxyMCPEndpoints covers Stage 5.5 over the real handler stack:
+// allowlisted tools listing, tool call, denial of non-allowlisted tools,
+// and unauthenticated rejection.
+func TestProxyMCPEndpoints(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer mcp-upstream-secret" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		var req struct {
+			Method string          `json:"method"`
+			Params json.RawMessage `json:"params"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		var result any
+		switch req.Method {
+		case "tools/list":
+			result = map[string]any{"tools": []map[string]string{
+				{"name": "echo", "description": "d"},
+				{"name": "secret-tool", "description": "not allowlisted"},
+			}}
+		case "tools/call":
+			result = map[string]any{"content": []map[string]string{{"type": "text", "text": "called-ok"}}}
+		default:
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": 1, "result": result})
+	}))
+	defer upstream.Close()
+
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	vault := &fakeVaultForProxy{values: map[domain.SecretRef][]byte{}}
+	registry := application.NewMCPServerRegistry(store, idgen.NewGenerator(), idgen.NewClock())
+	err = registry.SeedFromConfig(ctx, []application.ConfiguredMCPServer{{
+		Name: "srv", Transport: "http", URL: upstream.URL,
+		Credential:   []byte("mcp-upstream-secret"),
+		ProjectScope: "project:p",
+		AllowedTools: []string{"echo"},
+		Enabled:      true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proxyKeys := application.NewProxyKeyService(store, idgen.NewGenerator(), idgen.NewClock())
+	gateway := application.NewGateway(store, idgen.NewGenerator(), idgen.NewClock(),
+		proxyKeys, nil, nil)
+	p1 := &bootstrap.Phase1{ProxyKeys: proxyKeys, ProxyGateway: gateway,
+		ProxyRegistry: application.NewProxyRegistry(store, idgen.NewGenerator(), idgen.NewClock(),
+			application.NewVaultCredentialResolver(vault)),
+		MCPRegistry: registry}
+	httpSrv := httptest.NewServer(New(p1, "127.0.0.1:0", nil).Handler())
+	defer httpSrv.Close()
+
+	scoped, err := proxyKeys.Issue(ctx, application.IssueKeyInput{
+		Principal: "agent", Aliases: []string{"mcp/srv"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	listReq, _ := http.NewRequest("GET", httpSrv.URL+"/v1/mcp/srv/tools", nil)
+	listReq.Header.Set("Authorization", "Bearer "+scoped.Plaintext)
+	resp, err := http.DefaultClient.Do(listReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	listBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || strings.Contains(string(listBody), "secret-tool") ||
+		!strings.Contains(string(listBody), `"echo"`) {
+		t.Fatalf("tools list wrong: %d\n%s", resp.StatusCode, listBody)
+	}
+
+	callReq, _ := http.NewRequest("POST", httpSrv.URL+"/v1/mcp/srv/tools/call",
+		strings.NewReader(`{"name":"echo","arguments":{"x":1}}`))
+	callReq.Header.Set("Authorization", "Bearer "+scoped.Plaintext)
+	callReq.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(callReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	callBody, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(callBody), "called-ok") {
+		t.Fatalf("call wrong: %d\n%s", resp.StatusCode, callBody)
+	}
+
+	denyReq, _ := http.NewRequest("POST", httpSrv.URL+"/v1/mcp/srv/tools/call",
+		strings.NewReader(`{"name":"secret-tool","arguments":{}}`))
+	denyReq.Header.Set("Authorization", "Bearer "+scoped.Plaintext)
+	denyReq.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(denyReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 || !strings.Contains(resp.Header.Get("Content-Type"), "json") {
+		t.Fatalf("denied tool status = %d", resp.StatusCode)
+	}
+
+	noAuth, _ := http.NewRequest("GET", httpSrv.URL+"/v1/mcp/srv/tools", nil)
+	resp, err = http.DefaultClient.Do(noAuth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("unauthenticated status = %d", resp.StatusCode)
+	}
+}

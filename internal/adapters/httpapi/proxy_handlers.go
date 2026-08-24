@@ -324,3 +324,112 @@ func (s *Server) handlePrometheusMetrics(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	io.WriteString(w, metrics.Render())
 }
+
+// --- Phase 5.5: MCP gateway surface ---------------------------------------
+
+// mcpContext resolves the key + registry pair for MCP routes and writes the
+// OpenAI-style error on failure. Returns ok=false when the response is written.
+func (s *Server) mcpContext(w http.ResponseWriter, r *http.Request) (
+	domain.ProxyClientKey, string, bool) {
+
+	gateway := s.p1.ProxyGateway
+	registry := s.p1.MCPRegistry
+	if gateway == nil || registry == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
+			"provider proxy is not enabled")
+		return domain.ProxyClientKey{}, "", false
+	}
+	key, err := gateway.AuthenticateKey(r.Context(), bearerKey(r))
+	if err != nil {
+		writeOpenAIError(w, http.StatusUnauthorized, "invalid_request_error", "invalid_api_key",
+			"invalid API key")
+		return domain.ProxyClientKey{}, "", false
+	}
+	serverName := r.PathValue("server")
+	entry := "mcp/" + serverName
+	if !key.AliasAllowed(entry) {
+		writeOpenAIError(w, http.StatusForbidden, "proxy_error", string(domain.ProxyErrAliasUnauthorized),
+			"mcp server outside client scope")
+		return key, serverName, false
+	}
+	if !registry.Enabled(serverName) {
+		writeOpenAIError(w, http.StatusNotFound, "proxy_error",
+			string(domain.ProxyErrMCPServerUnknown), "unknown or disabled mcp server")
+		return key, serverName, false
+	}
+	if key.ProjectScope != "" && registry.ProjectScope(serverName) != "" &&
+		key.ProjectScope != registry.ProjectScope(serverName) {
+		writeOpenAIError(w, http.StatusForbidden, "proxy_error", string(domain.ProxyErrAliasUnauthorized),
+			"mcp server bound to another project")
+		return key, serverName, false
+	}
+	return key, serverName, true
+}
+
+// handleProxyMCPTools serves GET /v1/mcp/{server}/tools with the operator's
+// allowlist applied (capability declarations are positive by default).
+func (s *Server) handleProxyMCPTools(w http.ResponseWriter, r *http.Request) {
+	registry := s.p1.MCPRegistry
+	_, serverName, ok := s.mcpContext(w, r)
+	if !ok {
+		return
+	}
+	raw, err := registry.Dispatch(r.Context(), serverName, "tools/list", "", nil)
+	if err != nil {
+		proxyTerminalToHTTP(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(raw)
+}
+
+type mcpCallBody struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
+}
+
+// handleProxyMCPCall serves POST /v1/mcp/{server}/tools/call.
+func (s *Server) handleProxyMCPCall(w http.ResponseWriter, r *http.Request) {
+	registry := s.p1.MCPRegistry
+	_, serverName, ok := s.mcpContext(w, r)
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxProxyRequestBody+1))
+	if err != nil || len(body) > maxProxyRequestBody {
+		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large",
+			"request body exceeds size bound")
+		return
+	}
+	var callBody mcpCallBody
+	if json.Unmarshal(body, &callBody) != nil || strings.TrimSpace(callBody.Name) == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "malformed_body",
+			"body must contain tool name")
+		return
+	}
+	if !registry.ToolAllowed(serverName, callBody.Name) {
+		writeOpenAIError(w, http.StatusForbidden, "proxy_error", string(domain.ProxyErrMCPToolDenied),
+			"tool outside the server allowlist")
+		return
+	}
+	rawStart := time.Now()
+	raw, err := registry.Dispatch(r.Context(), serverName, "tools/call", callBody.Name, callBody.Arguments)
+	if s.p1.ProxyMetrics != nil {
+		s.p1.ProxyMetrics.IncRequest("mcp:"+serverName, callBody.Name, statusOfErr(err))
+	}
+	if err != nil {
+		proxyTerminalToHTTP(w, err)
+		return
+	}
+	s.p1.ProxyKeys.AuditMCPCall(r.Context(), serverName, callBody.Name,
+		time.Since(rawStart), len(callBody.Arguments))
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(raw)
+}
+
+func statusOfErr(err error) string {
+	if err != nil {
+		return "failed"
+	}
+	return "ok"
+}

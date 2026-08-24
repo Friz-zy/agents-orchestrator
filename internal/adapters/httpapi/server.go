@@ -84,6 +84,8 @@ func (s *Server) register() {
 	// OpenAI-compatible client surface (Phase 5.2)
 	s.mux.HandleFunc("GET /v1/models", s.handleProxyModels)
 	s.mux.HandleFunc("GET /v1/usage", s.handleProxyUsage)
+	s.mux.HandleFunc("GET /v1/mcp/{server}/tools", s.handleProxyMCPTools)
+	s.mux.HandleFunc("POST /v1/mcp/{server}/tools/call", s.handleProxyMCPCall)
 	if s.p1 != nil && s.p1.ProxyMetrics != nil {
 		s.mux.HandleFunc("GET /metrics", s.handlePrometheusMetrics)
 	}

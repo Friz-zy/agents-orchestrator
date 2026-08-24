@@ -24,6 +24,9 @@ const (
 	ProxyErrBudgetExhausted     ProxyErrorCode = "budget_exhausted"
 	ProxyErrStreamInterrupted   ProxyErrorCode = "stream_interrupted"
 	ProxyErrUpstreamBadResponse ProxyErrorCode = "upstream_bad_response"
+	ProxyErrMCPServerUnknown    ProxyErrorCode = "mcp_server_unknown"
+	ProxyErrMCPToolDenied       ProxyErrorCode = "mcp_tool_denied"
+	ProxyErrMCPUpstreamFailure  ProxyErrorCode = "mcp_upstream_failure"
 )
 
 // ValidProxyErrorCode reports whether code is part of the stable taxonomy.
@@ -32,7 +35,8 @@ func ValidProxyErrorCode(code ProxyErrorCode) bool {
 	case ProxyErrAuthRequired, ProxyErrAliasUnknown, ProxyErrAliasUnauthorized,
 		ProxyErrModelUnauthorized, ProxyErrNoHealthyCandidate, ProxyErrUpstreamAuth,
 		ProxyErrRateLimitedClient, ProxyErrRateLimitedQuota, ProxyErrBudgetExhausted,
-		ProxyErrStreamInterrupted, ProxyErrUpstreamBadResponse:
+		ProxyErrStreamInterrupted, ProxyErrUpstreamBadResponse,
+		ProxyErrMCPServerUnknown, ProxyErrMCPToolDenied, ProxyErrMCPUpstreamFailure:
 		return true
 	default:
 		return false

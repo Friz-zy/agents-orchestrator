@@ -158,6 +158,26 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## Provider Proxy Stage 5.5 — MCP Gateway (epic complete)
+
+- **Static allowlist registry**: `provider_proxy.mcp_servers[]` declares
+  approved servers with transport (stdio argv-only process | stateless http),
+  optional project binding, and EXPLICIT capability declarations
+  (`allowed_tools`; empty = list-only). Dynamic plugin loading stays out of
+  scope per threat model.
+- **JSON-RPC 2.0 client, stdlib-only**: stdio transport performs the full
+  initialize handshake on an argv-only spawned process (process group kill on
+  context cancel; process no longer bound to the init timeout — fixed by the
+  conformance test); http transport posts single requests with vault-resolved
+  Bearer credentials.
+- **Client surface** (agentsk_ keys; wildcard keys do NOT cover mcp —
+  explicit `mcp/<server>` grants required): GET /v1/mcp/{server}/tools with
+  capability filtering applied server-side, POST /v1/mcp/{server}/tools/call
+  with positive tool allowlisting; project-scope binding enforced; every call
+  audited as metadata (`proxy.mcp_tool_called`).
+- New error codes: mcp_server_unknown, mcp_tool_denied,
+  mcp_upstream_failure. CLI: `agents proxy mcp list`.
+
 ## Provider Proxy Stage 5.4 — Records, Views, Metrics, Runbooks
 
 - **Opt-in content retention** (`provider_proxy.retain_content`): retained

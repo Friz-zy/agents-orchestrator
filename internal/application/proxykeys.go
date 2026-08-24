@@ -157,6 +157,26 @@ func (s *ProxyKeyService) List(ctx context.Context) ([]domain.ProxyClientKey, er
 	return s.store.ListProxyClientKeys(ctx)
 }
 
+// AuditMCPCall records one MCP tool invocation as metadata-only audit.
+func (s *ProxyKeyService) AuditMCPCall(ctx context.Context, server, tool string,
+	took time.Duration, argCount int) {
+
+	raw, err := s.ids.New()
+	if err != nil {
+		return
+	}
+	_ = s.store.Atomic(ctx, func(tx ports.Tx) error {
+		_, err := tx.AppendAudit(ctx, domain.AuditEvent{
+			ID:        domain.ID("audit_" + string(raw)),
+			Actor:     "proxy",
+			Action:    "proxy.mcp_tool_called",
+			Detail:    fmt.Sprintf("server %q tool %q duration_ms=%d args=%d", server, tool, took.Milliseconds(), argCount),
+			CreatedAt: s.clock.Now(),
+		})
+		return err
+	})
+}
+
 // Revoke flips an active key to revoked and audits the action. Revoking an
 // already-revoked key is reported as not-found so double calls surface.
 func (s *ProxyKeyService) Revoke(ctx context.Context, id string) error {

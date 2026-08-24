@@ -16,7 +16,7 @@ import (
 //	agents proxy providers
 func runProxy(args []string, dataDir string) {
 	if len(args) < 1 || args[0] != "providers" {
-		fatal("usage: agents proxy providers")
+		fatal("usage: agents proxy providers | mcp list | keys ...")
 	}
 	p1 := openPhase1(dataDir)
 	defer p1.Store.Close()
@@ -159,4 +159,24 @@ func parsePositiveInt(raw string) int {
 		n = n*10 + int(c-'0')
 	}
 	return n
+}
+
+func runProxyMCP(args []string, dataDir string) {
+	if len(args) < 2 || args[0] != "list" {
+		fatal("usage: agents proxy mcp list")
+	}
+	p1 := openPhase1(dataDir)
+	defer p1.Store.Close()
+	if p1.MCPRegistry == nil {
+		fatal("provider proxy is not enabled; set provider_proxy.enabled in config.yaml")
+	}
+	statuses := p1.MCPRegistry.Status()
+	if len(statuses) == 0 {
+		fmt.Println("no mcp servers configured")
+		return
+	}
+	for _, st := range statuses {
+		fmt.Printf("%s\n  transport: %s\n  enabled:   %t\n  scope:     %q\n  tools:     %v\n",
+			st.Name, st.Transport, st.Enabled, st.ProjectScope, st.AllowedTools)
+	}
 }

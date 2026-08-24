@@ -46,6 +46,32 @@ type ProxyConfig struct {
 	RetainContent bool `yaml:"retain_content,omitempty" json:"retain_content,omitempty"`
 	// MetricsEnabled exposes the opt-in Prometheus /metrics endpoint.
 	MetricsEnabled bool `yaml:"metrics_enabled,omitempty" json:"metrics_enabled,omitempty"`
+	// MCPServers is the STATIC allowlist of project-scoped MCP servers
+	// (Phase 5.5). Dynamic plugin loading is out of scope by threat model.
+	MCPServers []ProxyMCPServerConfig `yaml:"mcp_servers,omitempty" json:"mcp_servers,omitempty"`
+}
+
+// ProxyMCPServerConfig declares one approved MCP server.
+type ProxyMCPServerConfig struct {
+	Name string `yaml:"name" json:"name"`
+	// Transport selects stdio (external argv-only process) or http
+	// (stateless JSON-RPC POST endpoint).
+	Transport string `yaml:"transport" json:"transport" schemaEnum:",stdio,http"`
+	// Command is the stdio server argv (required for stdio; must be empty
+	// otherwise).
+	Command []string `yaml:"command,omitempty" json:"command,omitempty"`
+	// URL is the https (or loopback http) JSON-RPC endpoint for http.
+	URL string `yaml:"url,omitempty" json:"url,omitempty"`
+	// CredentialRef optionally points at vault material sent as Bearer for
+	// http servers. Stdio servers receive nothing beyond the allowlisted env.
+	CredentialRef *ProxySecretRef `yaml:"credential_ref,omitempty" json:"credential_ref,omitempty"`
+	// ProjectScope binds the server to one project when non-empty.
+	ProjectScope string `yaml:"project_scope,omitempty" json:"project_scope,omitempty"`
+	// AllowedTools is the explicit capability declaration: empty means NO
+	// tools may be called (list-only), which keeps allowlisting positive by
+	// default.
+	AllowedTools []string `yaml:"allowed_tools,omitempty" json:"allowed_tools,omitempty"`
+	Enabled      bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 }
 
 // ProxyProviderConfig describes one upstream connection. CredentialRef points
