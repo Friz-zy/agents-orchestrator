@@ -18,6 +18,7 @@ import (
 	"github.com/rzv/agents-orchestrator/internal/adapters/logstore"
 	"github.com/rzv/agents-orchestrator/internal/adapters/openaicompat"
 	"github.com/rzv/agents-orchestrator/internal/adapters/pathcanon"
+	"github.com/rzv/agents-orchestrator/internal/adapters/pricing"
 	"github.com/rzv/agents-orchestrator/internal/adapters/shell"
 	"github.com/rzv/agents-orchestrator/internal/adapters/sqlite"
 	"github.com/rzv/agents-orchestrator/internal/adapters/tmux"
@@ -248,6 +249,11 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 		p.ProxyMetrics = proxyMetrics
 		p.ProxyGateway = application.NewGateway(store, ids, clock, p.ProxyKeys, registry,
 			application.NewAccounting(store, clock))
+		if cfg.Proxy.Pricing.Enabled {
+			catalog := pricing.New(cfg.Proxy.Pricing.URL)
+			go catalog.Refresh(ctx)
+			p.ProxyGateway.AttachPricing(catalog)
+		}
 		if cfg.Proxy.RetainContent {
 			p.ProxyGateway.EnableContentRetention()
 		}
@@ -272,13 +278,15 @@ func buildProxyRegistry(ctx context.Context, store *sqlite.Store, ids ports.IDGe
 		}
 		ref := domain.SecretRef{Scope: pc.CredentialRef.Scope, ID: pc.CredentialRef.ID}
 		configured = append(configured, application.ConfiguredProvider{
-			Name:           pc.Name,
-			BaseURL:        pc.BaseURL,
-			ModelAllowlist: append([]string(nil), pc.Models...),
-			Enabled:        pc.Enabled,
-			CredentialRef:  ref,
-			Invoker:        invoker,
-			Streamer:       invoker,
+			Name:            pc.Name,
+			BaseURL:         pc.BaseURL,
+			ModelAllowlist:  append([]string(nil), pc.Models...),
+			Enabled:         pc.Enabled,
+			CredentialRef:   ref,
+			Invoker:         invoker,
+			Streamer:        invoker,
+			MaxTokensPerMin: pc.MaxTokensPerMin,
+			MaxConcurrent:   pc.MaxConcurrent,
 		})
 	}
 	if err := registry.SeedFromConfig(ctx, configured); err != nil {

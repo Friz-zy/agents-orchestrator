@@ -512,3 +512,52 @@ func TestProxyMCPEndpoints(t *testing.T) {
 		t.Fatalf("unauthenticated status = %d", resp.StatusCode)
 	}
 }
+
+// TestProxyAdminProvidersEndpoint covers the Phase 5.4 operator health view:
+// credential states merged with breaker snapshots per provider.
+func TestProxyAdminProvidersEndpoint(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{}`))
+	}))
+	defer upstream.Close()
+
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	vault := &fakeVaultForProxy{values: map[domain.SecretRef][]byte{}}
+	resolver := application.NewVaultCredentialResolver(vault)
+	registry := application.NewProxyRegistry(store, idgen.NewGenerator(), idgen.NewClock(), resolver)
+	ref := domain.SecretRef{Scope: "project:p", ID: "k"}
+	vault.values[ref] = []byte("k")
+	inv, err := openaicompat.New(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := registry.SeedFromConfig(ctx, []application.ConfiguredProvider{{
+		Name: "up", BaseURL: upstream.URL, Enabled: true,
+		CredentialRef: ref, Invoker: inv, Streamer: inv,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	gateway := application.NewGateway(store, idgen.NewGenerator(), idgen.NewClock(),
+		application.NewProxyKeyService(store, idgen.NewGenerator(), idgen.NewClock()),
+		registry, application.NewAccounting(store, idgen.NewClock()))
+	gateway.ResetBreaker("up") // ensure clean state exists in the snapshot
+	p1 := &bootstrap.Phase1{ProxyRegistry: registry, ProxyGateway: gateway}
+
+	httpSrv := httptest.NewServer(New(p1, "127.0.0.1:0", nil).Handler())
+	defer httpSrv.Close()
+	resp, err := http.DefaultClient.Get(httpSrv.URL + "/api/v1/proxy/admin/providers")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.Contains(string(body), `"credential_state":"configured"`) ||
+		!strings.Contains(string(body), `"breaker":"closed"`) {
+		t.Fatalf("admin providers view wrong: %d\n%s", resp.StatusCode, body)
+	}
+}

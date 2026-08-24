@@ -155,9 +155,11 @@ client keys (verifier-only storage, once-shown plaintext, audited
 issue/revoke), alias-scoped authorization, per-key rate limiting, OpenAI
 error envelopes. **Phase 5.3 delivered** — SSE streaming in canonical chunk
 format with the interrupted-stream contract, append-only usage accounting
-and client spend budgets. Deferred follow-ups: cost pricing catalogs,
-provider-side token-window/concurrency quotas. OIDC/device flows stay
-deferred.
+and client spend budgets. **Follow-ups delivered (2026-08-24):** OpenRouter-sourced pricing catalog
+with atomic budget reservations, provider-side token-window/concurrency
+quotas, circuit breakers with an operator health view
+(/api/v1/proxy/admin/providers), and runbook reset hooks. Deferred:
+cost reconciliation against async provider reports, OIDC/device flows.
 
 **Build-vs-adopt decision (2026-08-24,
 [ADR-018](docs/adr/018-proxy-build-vs-adopt.md)):** evaluated litellm (MIT),

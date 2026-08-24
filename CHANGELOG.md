@@ -158,6 +158,23 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## Provider Proxy — Phase 5.3 Follow-ups Delivered
+
+- **Pricing catalog (OpenRouter)**: stdlib-only fetcher of the public
+  /models endpoint with TTL-free explicit refresh, short-name matching for
+  vendor-prefixed gateway references, integer nano-USD math; failed refreshes
+  retain the previous snapshot.
+- **Atomic budget reservations**: proxy_budget_reservations (migration v11)
+  make the budget gate see in-flight estimates; Reserve re-evaluates spend +
+  reservations inside one transaction, Confirm releases idempotently after
+  the usage row lands.
+- **Provider-side quotas**: max_tokens_per_min window and max_concurrent
+  semaphore per provider with immediate retryable quota rejections enabling
+  candidate failover.
+- **Circuit breakers + health view**: per-provider open/half-open breakers
+  (3-failure threshold, 30s cooldown), GET /api/v1/proxy/admin/providers
+  merging credential states with breaker snapshots; manual reset hook.
+
 ## Provider Proxy Stage 5.5 — MCP Gateway (epic complete)
 
 - **Static allowlist registry**: `provider_proxy.mcp_servers[]` declares

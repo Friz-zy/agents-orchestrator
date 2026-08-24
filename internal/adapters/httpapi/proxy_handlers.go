@@ -433,3 +433,43 @@ func statusOfErr(err error) string {
 	}
 	return "ok"
 }
+
+// handleProxyAdminProviders serves GET /api/v1/proxy/admin/providers: the
+// operator health view combining credential states with circuit-breaker
+// snapshots (ROADMAP Phase 5.4 admin views).
+func (s *Server) handleProxyAdminProviders(w http.ResponseWriter, r *http.Request) {
+	if s.p1 == nil || s.p1.ProxyRegistry == nil || s.p1.ProxyGateway == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
+			"provider proxy is not enabled")
+		return
+	}
+	statuses, err := s.p1.ProxyRegistry.Status(r.Context())
+	if err != nil {
+		proxyTerminalToHTTP(w, err)
+		return
+	}
+	breakers := map[string]application.BreakerState{}
+	for _, b := range s.p1.ProxyGateway.BreakerStates() {
+		breakers[b.Provider] = b
+	}
+	type providerView struct {
+		Name            string `json:"name"`
+		BaseURL         string `json:"base_url"`
+		Enabled         bool   `json:"enabled"`
+		CredentialState string `json:"credential_state"`
+		Breaker         string `json:"breaker"`
+		FailStreak      int    `json:"fail_streak"`
+	}
+	out := make([]providerView, 0, len(statuses))
+	for _, st := range statuses {
+		view := providerView{Name: st.Name, BaseURL: st.BaseURL, Enabled: st.Enabled,
+			CredentialState: st.CredentialState, Breaker: "closed"}
+		if b, ok := breakers[st.Name]; ok {
+			view.Breaker = b.State
+			view.FailStreak = b.FailStreak
+		}
+		out = append(out, view)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": out})
+}

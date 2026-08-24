@@ -1012,3 +1012,50 @@ ON CONFLICT(correlation_id) DO NOTHING`,
 	}
 	return nil
 }
+
+// ReservedNano sums open reservations for a principal.
+func reservedNanoRow(ctx context.Context, q queryer, principal string) (int64, error) {
+	var sum int64
+	err := q.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(amount_nano),0) FROM proxy_budget_reservations WHERE principal = ?`,
+		principal).Scan(&sum)
+	if err != nil {
+		return 0, fmt.Errorf("sqlite: sum reservations: %w", err)
+	}
+	return sum, nil
+}
+
+func (s *Store) ReservedNano(ctx context.Context, principal string) (int64, error) {
+	return reservedNanoRow(ctx, s.db, principal)
+}
+func (t *txn) ReservedNano(ctx context.Context, principal string) (int64, error) {
+	return reservedNanoRow(ctx, t.db, principal)
+}
+
+// CreateBudgetReservation opens one estimate inside the caller's transaction;
+// combined with SpentNano under the same write lock this gives single-node
+// atomicity for the budget gate.
+func (t *txn) CreateBudgetReservation(ctx context.Context, correlationID, principal string, amountNano int64, createdAt time.Time) error {
+	if amountNano < 0 {
+		return mapExecErr(fmt.Errorf("negative reservation"), "budget reservation")
+	}
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO proxy_budget_reservations (correlation_id, principal, amount_nano, created_at)
+VALUES (?, ?, ?, ?)
+ON CONFLICT(correlation_id) DO NOTHING`,
+		correlationID, principal, amountNano, createdAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return mapExecErr(err, "budget reservation")
+	}
+	return nil
+}
+
+// DeleteBudgetReservation releases a reservation; missing rows are fine
+// (idempotent confirm/release).
+func (t *txn) DeleteBudgetReservation(ctx context.Context, correlationID string) error {
+	if _, err := t.db.ExecContext(ctx,
+		`DELETE FROM proxy_budget_reservations WHERE correlation_id = ?`, correlationID); err != nil {
+		return mapExecErr(err, "delete budget reservation")
+	}
+	return nil
+}

@@ -98,6 +98,9 @@ type Reader interface {
 	ListProxyClientKeys(ctx context.Context) ([]domain.ProxyClientKey, error)
 	// SpentNano sums recorded usage cost for a principal (Phase 5.3 budgets).
 	SpentNano(ctx context.Context, principal string) (int64, error)
+	// ReservedNano sums open budget reservations for a principal so the
+	// budget gate sees in-flight estimates atomically with recorded spend.
+	ReservedNano(ctx context.Context, principal string) (int64, error)
 	// Proxy usage/content views (Phase 5.4). Client scoping is enforced by
 	// callers; the store only filters by principal when told to.
 	ListProxyUsage(ctx context.Context, principal string, limit int) ([]domain.ProxyUsageRecord, error)
@@ -132,6 +135,11 @@ type StateWriter interface {
 	RevokeProxyClientKey(ctx context.Context, id string, now time.Time) error
 	// RecordProxyUsage appends one accounting row (append-only by convention).
 	RecordProxyUsage(ctx context.Context, r domain.ProxyUsageRecord, createdAt time.Time) error
+	// CreateBudgetReservation inserts one open estimate; the primary key makes
+	// retries idempotent and enables exact release by correlation id.
+	CreateBudgetReservation(ctx context.Context, correlationID, principal string, amountNano int64, createdAt time.Time) error
+	// DeleteBudgetReservation releases a reservation (confirm or failure).
+	DeleteBudgetReservation(ctx context.Context, correlationID string) error
 	// CreateProxyContentRecord stores an already-redacted content pair when
 	// operator-enabled retention demands it. Correlation id is unique.
 	CreateProxyContentRecord(ctx context.Context, r domain.ProxyContentRecord, createdAt time.Time) error

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rzv/agents-orchestrator/internal/adapters/pricing"
 	"github.com/rzv/agents-orchestrator/internal/domain"
 	"github.com/rzv/agents-orchestrator/internal/ports"
 )
@@ -21,16 +22,22 @@ import (
 // slice serves non-streaming only — streaming endpoints arrive with 5.3's
 // accounting and the explicit interrupted-stream contract.
 type Gateway struct {
-	store         ports.Store
-	ids           ports.IDGenerator
-	clock         ports.Clock
-	keys          *ProxyKeyService
-	registry      *ProxyRegistry
-	accounting    *Accounting
-	metrics       *ProxyMetrics
-	retainContent bool // Phase 5.4 opt-in; contents are redacted pre-persist
-	limiter       *fixedWindowLimiter
+	store              ports.Store
+	ids                ports.IDGenerator
+	clock              ports.Clock
+	keys               *ProxyKeyService
+	registry           *ProxyRegistry
+	accounting         *Accounting
+	metrics            *ProxyMetrics
+	retainContent      bool // Phase 5.4 opt-in; contents are redacted pre-persist
+	pricing            *pricing.Catalog
+	breakers           map[string]*providerBreaker
+	providerSemaphores sync.Map // provider name -> chan struct{}
+	limiter            *fixedWindowLimiter
 }
+
+// AttachPricing wires the cost catalog enabling estimate reservations.
+func (g *Gateway) AttachPricing(c *pricing.Catalog) { g.pricing = c }
 
 // EnableContentRetention turns on durable redacted prompt/response records.
 // Bootstrap calls it after reading the validated config flag.
@@ -38,6 +45,134 @@ func (g *Gateway) EnableContentRetention() { g.retainContent = true }
 
 // AttachMetrics wires the /metrics counter registry.
 func (g *Gateway) AttachMetrics(m *ProxyMetrics) { g.metrics = m }
+
+const (
+	breakerFailThreshold       = 3
+	breakerOpenCooldown        = 30 * time.Second
+	defaultReserveOutputTokens = int64(1024)
+)
+
+type providerBreaker struct {
+	failStreak int
+	openedAt   time.Time
+}
+
+// probe classifies the breaker and reports whether dispatch may proceed; a
+// cooled-down breaker allows a single half-open probe through.
+func (b *providerBreaker) probe(now time.Time) (string, bool) {
+	if b.failStreak < breakerFailThreshold {
+		return "closed", true
+	}
+	if now.Sub(b.openedAt) >= breakerOpenCooldown {
+		return "half_open", true
+	}
+	return "open", false
+}
+
+func (b *providerBreaker) recordFailure(now time.Time) {
+	b.failStreak++
+	if b.failStreak == breakerFailThreshold {
+		b.openedAt = now
+	}
+}
+
+func (b *providerBreaker) recordSuccess() { b.failStreak = 0 }
+
+// recordBreakerOutcome updates streak/open state from one dispatch result;
+// a failed half-open probe re-opens immediately for a full cooldown.
+func (g *Gateway) recordBreakerOutcome(provider string, success bool, prevState string) {
+	b := g.breakerFor(provider)
+	now := time.Now()
+	switch {
+	case success:
+		b.recordSuccess()
+	case prevState == "half_open":
+		b.failStreak = breakerFailThreshold
+		b.openedAt = now
+	default:
+		b.recordFailure(now)
+	}
+}
+
+func (g *Gateway) breakerFor(provider string) *providerBreaker {
+	if g.breakers == nil {
+		g.breakers = map[string]*providerBreaker{}
+	}
+	b, ok := g.breakers[provider]
+	if !ok {
+		b = &providerBreaker{}
+		g.breakers[provider] = b
+	}
+	return b
+}
+
+// acquireProviderSlot takes one concurrency slot for a provider when a limit
+// is configured. Immediate rejection (not queueing) keeps backpressure
+// explicit and lets routing fail over to the next candidate.
+func (g *Gateway) acquireProviderSlot(provider string) bool {
+	limit := g.registry.ConcurrencyLimit(provider)
+	if limit <= 0 {
+		return true
+	}
+	raw, _ := g.providerSemaphores.LoadOrStore(provider, make(chan struct{}, limit))
+	slot := raw.(chan struct{})
+	select {
+	case slot <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (g *Gateway) releaseProviderSlot(provider string) {
+	if raw, ok := g.providerSemaphores.Load(provider); ok {
+		select {
+		case <-raw.(chan struct{}):
+		default:
+		}
+	}
+}
+
+// allowProviderTokens enforces a per-provider tokens-per-minute window using
+// the attempt's reserved output as an upper-bound estimate. In-memory by
+// design for the single-node model; durable windows are a multi-node concern.
+func (g *Gateway) allowProviderTokens(provider string, maxOutputTokens int64) bool {
+	quota := g.registry.TokenQuota(provider)
+	if quota <= 0 {
+		return true
+	}
+	reserved := maxOutputTokens
+	if reserved <= 0 || reserved > 8192 {
+		reserved = 8192
+	}
+	return g.limiter.consumeTokenEstimate(provider, quota, reserved)
+}
+
+// estimateCostNano prices the first candidate via the catalog: input tokens
+// estimated from message characters (4 chars/token heuristic), output from
+// MaxOutputTokens (default 1024). Unknown pricing yields zero — the budget
+// gate then relies on recorded spend alone, as before.
+func (g *Gateway) estimateCostNano(ctx context.Context,
+	candidates []ports.RoutingCandidate, req ChatRequest) int64 {
+
+	if g.pricing == nil || len(candidates) == 0 {
+		return 0
+	}
+	price, known := g.pricing.Lookup(candidates[0].Model)
+	if !known {
+		return 0
+	}
+	var inputChars int
+	for _, m := range req.Messages {
+		inputChars += len(m.Content)
+	}
+	inputTokens := int64(inputChars / 4)
+	out := req.MaxOutputTokens
+	if out <= 0 {
+		out = defaultReserveOutputTokens
+	}
+	return inputTokens*price.InputNanoPerToken + out*price.OutputNanoPerToken
+}
 
 func NewGateway(store ports.Store, ids ports.IDGenerator, clock ports.Clock, keys *ProxyKeyService, registry *ProxyRegistry, accounting *Accounting) *Gateway {
 	if accounting == nil {
@@ -71,6 +206,10 @@ var (
 )
 
 func terminalFrom(err error, correlationID string) error {
+	var existing *domain.ProxyTerminalError
+	if errors.As(err, &existing) {
+		return err // already a sanitized terminal error: pass through verbatim
+	}
 	var ce interface{ TerminalCode() domain.ProxyErrorCode }
 	if errors.As(err, &ce) {
 		terminal, terr := domain.NewProxyTerminalError(ce.TerminalCode(),
@@ -168,13 +307,40 @@ func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) 
 	var lastErr error
 	for _, cand := range candidates {
 		attempts++
+		// Provider-side circuit breaker: open providers are skipped while any
+		// other candidate exists; a half-open probe is always allowed through.
+		breaker := g.breakerFor(cand.Provider)
+		state, allowedNow := breaker.probe(time.Now())
+		if !allowedNow {
+			lastErr = errors.New("provider circuit open")
+			continue
+		}
+		if !g.acquireProviderSlot(cand.Provider) {
+			if g.metrics != nil {
+				g.metrics.IncQuotaRejection("provider_concurrent")
+			}
+			lastErr = MustTerminalErrorWithCorrelation(domain.ProxyErrRateLimitedQuota,
+				"provider concurrency limit reached", correlation)
+			continue
+		}
+		if !g.allowProviderTokens(cand.Provider, req.MaxOutputTokens) {
+			g.releaseProviderSlot(cand.Provider)
+			if g.metrics != nil {
+				g.metrics.IncQuotaRejection("provider_tokens")
+			}
+			lastErr = MustTerminalErrorWithCorrelation(domain.ProxyErrRateLimitedQuota,
+				"provider token quota reached", correlation)
+			continue
+		}
 		credential, _, credErr := g.registry.CredentialFor(ctx, cand.Provider)
 		if credErr != nil {
+			g.releaseProviderSlot(cand.Provider)
 			lastErr = credErr
 			continue
 		}
 		invoker, invErr := g.registry.InvokerFor(cand.Provider)
 		if invErr != nil {
+			g.releaseProviderSlot(cand.Provider)
 			lastErr = invErr
 			continue
 		}
@@ -191,6 +357,8 @@ func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) 
 			g.maybeRetainContent(ctx, correlation, key, cand, req.Model,
 				messagesText(messages), res.Content, [][]byte{credential})
 		}
+		g.releaseProviderSlot(cand.Provider)
+		g.recordBreakerOutcome(cand.Provider, invokeErr == nil, state)
 		g.auditAttempt(correlation, key.Principal, req.Model, cand, res, started, attempts, invokeErr)
 		status := "ok"
 		if invokeErr != nil {
@@ -288,6 +456,7 @@ func (g *Gateway) auditExhausted(correlation, principal, requested string, attem
 type fixedWindowLimiter struct {
 	mu      sync.Mutex
 	windows map[string]*window
+	tokens  map[string]int64 // "provider|minute" -> consumed estimate
 }
 
 type window struct {
@@ -296,7 +465,30 @@ type window struct {
 }
 
 func newFixedWindowLimiter() *fixedWindowLimiter {
-	return &fixedWindowLimiter{windows: map[string]*window{}}
+	return &fixedWindowLimiter{windows: map[string]*window{},
+		tokens: map[string]int64{}}
+}
+
+// consumeTokenEstimate records usage against the provider minute window.
+func (l *fixedWindowLimiter) consumeTokenEstimate(provider string, quota, amount int64) bool {
+	nowMinute := time.Now().Unix() / 60
+	key := provider + "|" + fmt.Sprint(nowMinute)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.tokens) > 4096 {
+		prefix := fmt.Sprint(nowMinute-2) + "|"
+		for k := range l.tokens {
+			if strings.HasPrefix(k, prefix) {
+				delete(l.tokens, k)
+			}
+		}
+	}
+	used := l.tokens[key]
+	if used+amount > quota {
+		return false
+	}
+	l.tokens[key] = used + amount
+	return true
 }
 
 func (l *fixedWindowLimiter) allow(keyID string, perMinute int) error {
@@ -523,4 +715,33 @@ type MCPCallAuthorizer interface {
 	AuthorizeServer(ctx context.Context, principal string, serverName string) error
 	ToolAllowed(serverName string, tool string) bool
 	Enabled(serverName string) bool
+}
+
+// BreakerState is the exported health view of one upstream.
+type BreakerState struct {
+	Provider   string `json:"provider"`
+	State      string `json:"state"` // closed|open|half_open
+	FailStreak int    `json:"fail_streak"`
+}
+
+// BreakerStates snapshots per-provider circuit states (admin health view).
+func (g *Gateway) BreakerStates() []BreakerState {
+	out := make([]BreakerState, 0, len(g.breakers))
+	now := time.Now()
+	for provider, b := range g.breakers {
+		state, _ := b.probe(now)
+		out = append(out, BreakerState{Provider: provider, State: state,
+			FailStreak: b.failStreak})
+	}
+	return out
+}
+
+// ResetBreaker closes a provider circuit manually (runbook action).
+func (g *Gateway) ResetBreaker(provider string) {
+	g.breakerFor(provider).recordSuccess()
+}
+
+// AcquireSlotForTest exposes slot acquisition for conformance probes.
+func (g *Gateway) AcquireSlotForTest(provider string) bool {
+	return g.acquireProviderSlot(provider)
 }

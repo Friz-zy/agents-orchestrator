@@ -41,10 +41,35 @@ type ConfiguredProvider struct {
 	CredentialRef  domain.SecretRef
 	Invoker        ports.ProviderInvoker
 	Streamer       ports.StreamingProviderInvoker
+	// Provider-side quotas (Phase 5.3 follow-up). Zero = unlimited.
+	MaxTokensPerMin int64
+	MaxConcurrent   int
 }
 
 type providerEntry struct {
 	spec ConfiguredProvider
+}
+
+// Quotas returns the provider-side limits (zero = unlimited).
+func (e providerEntry) Quotas() (int64, int) {
+	return e.spec.MaxTokensPerMin, e.spec.MaxConcurrent
+}
+
+// TokenQuota and ConcurrencyLimit accessors for routing layers.
+func (r *ProxyRegistry) TokenQuota(provider string) int64 {
+	if e, ok := r.providers[provider]; ok {
+		t, _ := e.Quotas()
+		return t
+	}
+	return 0
+}
+
+func (r *ProxyRegistry) ConcurrencyLimit(provider string) int {
+	if e, ok := r.providers[provider]; ok {
+		_, c := e.Quotas()
+		return c
+	}
+	return 0
 }
 
 // ProviderStatus reports connection and credential lifecycle facts.

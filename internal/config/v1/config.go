@@ -46,9 +46,18 @@ type ProxyConfig struct {
 	RetainContent bool `yaml:"retain_content,omitempty" json:"retain_content,omitempty"`
 	// MetricsEnabled exposes the opt-in Prometheus /metrics endpoint.
 	MetricsEnabled bool `yaml:"metrics_enabled,omitempty" json:"metrics_enabled,omitempty"`
+	// Pricing sources per-token costs for budget estimates (Phase 5.3
+	// follow-up). Default source: OpenRouter public catalog.
+	Pricing ProxyPricingConfig `yaml:"pricing,omitempty" json:"pricing,omitempty"`
 	// MCPServers is the STATIC allowlist of project-scoped MCP servers
 	// (Phase 5.5). Dynamic plugin loading is out of scope by threat model.
 	MCPServers []ProxyMCPServerConfig `yaml:"mcp_servers,omitempty" json:"mcp_servers,omitempty"`
+}
+
+// ProxyPricingConfig controls the cost catalog used for budget estimation.
+type ProxyPricingConfig struct {
+	Enabled bool   `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	URL     string `yaml:"url,omitempty" json:"url,omitempty"`
 }
 
 // ProxyMCPServerConfig declares one approved MCP server.
@@ -82,6 +91,9 @@ type ProxyProviderConfig struct {
 	CredentialRef ProxySecretRef `yaml:"credential_ref" json:"credential_ref"`
 	Models        []string       `yaml:"models,omitempty" json:"models,omitempty"`
 	Enabled       bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// Provider-side quotas (Phase 5.3 follow-up): zero = unlimited.
+	MaxTokensPerMin int64 `yaml:"max_tokens_per_min,omitempty" json:"max_tokens_per_min,omitempty"`
+	MaxConcurrent   int   `yaml:"max_concurrent,omitempty" json:"max_concurrent,omitempty"`
 }
 
 // ProxySecretRef references vault material by scope and id.

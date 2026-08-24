@@ -168,6 +168,22 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   инструментовским allowlist на вызовах; аудит + метрики + rate limit как у
   моделей; CLI `agents proxy mcp list`. **Эпик AI Provider Proxy & MCP
   Gateway завершён полностью.**
+- **19. Phase 5.3 follow-ups — выполнены**: pricing каталог OpenRouter
+  (nano-USD, short-name match, snapshot retention при сбое refresh),
+  атомарные резервы бюджета (миграция v11), provider-side квоты
+  (tokens/min + concurrency semaphore), circuit breakers + admin health
+  view. Осталось из категории 2: OIDC/device-flow движок — спецификация Фазы 20
+  ниже; динамическая загрузка MCP плагинов остаётся вне скоупа по threat
+  model (решение зафиксировано: runtime-регистрация через admin API возможна
+  позже, скачиваемые плагины — никогда без отдельного ревью).
+- **20. OAuth engine (спецификация для следующей фазы)**: config-driven
+  profiles {grant: device|code_local_callback, auth_url, token_url,
+  client_id, scopes}; refresh tokens ТОЛЬКО как SecretRef namespace
+  "oauth:<provider>"; автопродление при upstream_auth c одним retry того же
+  кандидата; статусы active/expired/refresh_required в providers view;
+  конформанс против фейкового IdP (pending→approved→refresh). Конкретные
+  client_id/endpoints Codex и Claude Code вносит оператор из документации
+  вендора — хардкод чужих внутренних client_id недопустим.
 - Остальной роадмап (schedules, external backends, DAG, RBAC/OIDC, PM
   integration, K8s/Scion, SIEM, browser UI) требует внешних сервисов либо
   отдельных продуктовых решений — остаётся deferred по ROADMAP. 5.1 provider

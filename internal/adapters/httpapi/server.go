@@ -90,6 +90,7 @@ func (s *Server) register() {
 		s.mux.HandleFunc("GET /metrics", s.handlePrometheusMetrics)
 	}
 	s.mux.HandleFunc("GET /api/v1/proxy/admin/usage", s.handleProxyAdminUsage)
+	s.mux.HandleFunc("GET /api/v1/proxy/admin/providers", s.handleProxyAdminProviders)
 	s.mux.HandleFunc("POST /v1/chat/completions", s.handleProxyChatCompletions)
 
 	s.mux.HandleFunc("POST /api/v1/sessions", s.handleStartSession)

@@ -277,11 +277,28 @@ func validateProxy(p ProxyConfig) error {
 	if p.MaxRequestBytes < 0 {
 		return fmt.Errorf("provider_proxy: max_request_bytes must not be negative")
 	}
+	if err := validatePricingBlock(p.Pricing); err != nil {
+		return err
+	}
 	serverNames := map[string]bool{}
 	for _, srv := range p.MCPServers {
 		if err := validateMCPServer(srv, serverNames); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func validatePricingBlock(pr ProxyPricingConfig) error {
+	if !pr.Enabled {
+		return nil
+	}
+	u := strings.TrimSpace(pr.URL)
+	if u == "" {
+		return nil
+	}
+	if !strings.HasPrefix(u, "https://") && !isLoopbackHTTPBase(u) {
+		return fmt.Errorf("pricing.url must use https (or http on a loopback host)")
 	}
 	return nil
 }
