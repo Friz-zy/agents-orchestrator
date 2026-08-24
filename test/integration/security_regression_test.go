@@ -351,7 +351,7 @@ func TestShellRejectsNULInArgv(t *testing.T) {
 	v, _ := setupVault(t)
 	runner := shell.New()
 	wt := worktree.New(t.TempDir())
-	startSession := application.NewStartSession(store, ids, clock, runner, wt, v, nil, 5*time.Second)
+	startSession := application.NewStartSession(store, ids, clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner}), wt, v, nil, 5*time.Second)
 	_, err := startSession.Execute(ctx, application.StartSessionInput{
 		TaskID: task.ID, Actor: "t", Argv: []string{"echo", "bad\x00inject"},
 	})
@@ -418,7 +418,7 @@ func TestArtifactPathTraversalRejected(t *testing.T) {
 	v, _ := setupVault(t)
 	runner := shell.New()
 	wt := worktree.New(t.TempDir())
-	startSession := application.NewStartSession(store, ids, clock, runner, wt, v, nil, 5*time.Second)
+	startSession := application.NewStartSession(store, ids, clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner}), wt, v, nil, 5*time.Second)
 	badPaths := [][]string{
 		{"/etc/passwd"},
 		{"../../../etc/passwd"},
@@ -446,7 +446,7 @@ func TestRetryPredecessorImmutable(t *testing.T) {
 	res, _ := application.NewRegisterProject(store, ids, clock, canon).Execute(ctx, application.RegisterProjectInput{Name: "retry-imm", CreatedBy: "t", Resource: application.ResourceInput{Type: domain.ResourceTypeGitRepo, Name: "r", URI: repoDir}})
 	task, _ := application.NewCreateTask(store, ids, clock).Execute(ctx, application.CreateTaskInput{ProjectID: res.Project.ID, Title: "retry", CreatedBy: "t"})
 	createSession := application.NewCreateSession(store, ids, clock)
-	cancelSession := application.NewCancelSessionWithRunner(store, ids, clock, shell.New())
+	cancelSession := application.NewCancelSessionWithRunner(store, ids, clock, application.MustStaticRunnerResolver(shell.New().Type(), map[domain.RunnerType]ports.Runner{shell.New().Type(): shell.New()}))
 	retrySession := application.NewRetrySession(store, ids, clock)
 
 	sessRes, err := createSession.Execute(ctx, application.CreateSessionInput{TaskID: task.ID, Actor: "t"})

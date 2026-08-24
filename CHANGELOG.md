@@ -117,6 +117,21 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Per-Profile Runners (ADR-014)
+
+- **`ports.RunnerResolver`**: bootstrap constructs both local runners (shell +
+  tmux); StartSession, cancellation and restart reconciliation resolve the
+  runner per session. Profiles may select either runner regardless of the
+  node default; retries resolve by the persisted snapshot type and fail closed
+  when the named runner is unavailable.
+- **Interactive default**: with no explicit profile choice, exactly one
+  interactive-capable profile is auto-selected for `agents run`; ambiguity
+  lists candidates instead of guessing.
+- **Config**: `profiles[].runner` is now optional (inherits `runner.type`);
+  explicit non-tmux + interactive stays rejected at config load.
+- e2e on a tmux host proves async launch, attach instructions, per-session
+  runner recording, and cross-process cancellation.
+
 ## Continuation History (`agents run --continue`, ADR-013)
 
 - **Selection**: newest terminal session with readable logs in the discovered

@@ -92,7 +92,6 @@
               }
             },
             "required": [
-              "runner",
               "command"
             ],
             "type": "object"

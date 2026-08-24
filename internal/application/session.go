@@ -142,10 +142,10 @@ func (uc *CreateSession) Execute(ctx context.Context, in CreateSessionInput) (Cr
 // update and audit event. No runner is signalled in Phase 1; the durable state
 // change is recorded so a future reconciler observes a terminal session.
 type CancelSession struct {
-	store  ports.Store
-	ids    ports.IDGenerator
-	clock  ports.Clock
-	runner ports.Runner
+	store   ports.Store
+	ids     ports.IDGenerator
+	clock   ports.Clock
+	runners ports.RunnerResolver
 }
 
 // NewCancelSession composes the use case.
@@ -153,9 +153,10 @@ func NewCancelSession(store ports.Store, ids ports.IDGenerator, clock ports.Cloc
 	return &CancelSession{store: store, ids: ids, clock: clock}
 }
 
-// NewCancelSessionWithRunner composes cancellation with process-group signaling.
-func NewCancelSessionWithRunner(store ports.Store, ids ports.IDGenerator, clock ports.Clock, runner ports.Runner) *CancelSession {
-	return &CancelSession{store: store, ids: ids, clock: clock, runner: runner}
+// NewCancelSessionWithRunner composes cancellation with process-group
+// signaling resolved by the session's own runner type (ADR-014).
+func NewCancelSessionWithRunner(store ports.Store, ids ports.IDGenerator, clock ports.Clock, runners ports.RunnerResolver) *CancelSession {
+	return &CancelSession{store: store, ids: ids, clock: clock, runners: runners}
 }
 
 // CancelSessionInput is the command payload.
@@ -219,8 +220,12 @@ func (uc *CancelSession) Execute(ctx context.Context, in CancelSessionInput) (do
 	if err != nil {
 		return domain.Session{}, err
 	}
-	if before.Runtime != nil && uc.runner != nil {
-		if err := uc.runner.Cancel(ctx, *before.Runtime); err != nil {
+	if before.Runtime != nil && uc.runners != nil {
+		sessionRunner, rErr := uc.runners.RunnerFor(before.RunnerType)
+		if rErr != nil {
+			return updated, fmt.Errorf("cancel session: process group signal unavailable: %w", rErr)
+		}
+		if err := sessionRunner.Cancel(ctx, *before.Runtime); err != nil {
 			return updated, fmt.Errorf("cancel session: process group signal: %w", err)
 		}
 	}

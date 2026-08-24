@@ -75,3 +75,49 @@ func TestAgentProfileRejectsInvalidConfigs(t *testing.T) {
 		t.Fatalf("orphan agentapi fields accepted: %v", err)
 	}
 }
+
+func TestProfileRunnerOptionalInheritance(t *testing.T) {
+	yamlBytes := []byte(`
+version: 1
+node:
+  operator: local
+runner:
+  type: shell
+  timeout: 1h
+run:
+  profiles:
+    inherit-default:
+      command: ["/bin/echo"]
+`)
+	cfg, err := DecodeYAMLStrict(yamlBytes)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	// Empty runner inherits the node default; interactive consistency for that
+	// combination is enforced at composition time (ADR-014).
+	p := cfg.Run.Profiles["inherit-default"]
+	if p.Runner != "" {
+		t.Fatalf("runner not optional: %q", p.Runner)
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("inherited-runner profile rejected: %v", err)
+	}
+
+	// An EXPLICIT non-tmux runner with interactive stays a config error.
+	bad := strings.Replace(string(yamlBytes),
+		`    inherit-default:
+      command: ["/bin/echo"]
+`,
+		`    inherit-default:
+      runner: shell
+      interactive: true
+      command: ["/bin/echo"]
+`, 1)
+	cfgBad, err := DecodeYAMLStrict([]byte(bad))
+	if err != nil {
+		t.Fatalf("bad decode: %v", err)
+	}
+	if err := Validate(cfgBad); err == nil || !strings.Contains(err.Error(), "interactive requires the tmux runner") {
+		t.Fatalf("explicit shell+interactive accepted: %v", err)
+	}
+}

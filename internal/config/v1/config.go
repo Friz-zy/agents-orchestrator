@@ -58,8 +58,9 @@ type PolicyConfig struct {
 // appended as the final argument. No secret values are permitted here; secret
 // access stays bound to SecretRefs at session start.
 type RunProfile struct {
-	// Runner selects the adapter for this profile: shell or tmux.
-	Runner string `yaml:"runner" json:"runner" schemaEnum:"shell,tmux"`
+	// Runner selects the adapter for this profile: shell or tmux. Empty
+	// inherits the node default (ADR-014).
+	Runner string `yaml:"runner,omitempty" json:"runner,omitempty" schemaEnum:",shell,tmux"`
 	// Command is the argv template to execute. Every element must be
 	// non-empty and free of NUL bytes. For agent profiles it is the agent
 	// command passed to agentapi after `--`; the user request is appended as

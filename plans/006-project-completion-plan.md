@@ -129,8 +129,11 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   [--global], immutable history_bundles (миграция v7, триггеры insert-only),
   доставка финальным argv-элементом (данные, не код), bounds 16K/64K через
   `history_tail_limit`; e2e с доказательством redaction.
-- Остатки Fast Run: интерактивный выбор профиля по умолчанию и per-profile
-  runners НЕ реализованы (см. ROADMAP).
+- **8. Per-profile runners — выполнено (ADR-014)**: ports.RunnerResolver,
+  bootstrap держит оба локальных раннера, retry/reconcile резолвят по типу
+  сессии, profiles[].runner опционален, интерактивный авто-выбор профиля;
+  e2e на реальном tmux (async запуск, attach-инструкция, отмена).
+- Остаток Fast Run: provider/model ссылки профилей (см. ROADMAP).
 
 ### Фаза 6 — CLI Agent Adapter через coder/agentapi — выполнена
 

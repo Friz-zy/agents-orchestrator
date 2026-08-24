@@ -20,7 +20,7 @@ type StartSession struct {
 	store            ports.Store
 	ids              ports.IDGenerator
 	clock            ports.Clock
-	runner           ports.Runner
+	runners          ports.RunnerResolver
 	worktrees        ports.WorktreeProvisioner
 	vault            ports.SecretVault
 	logs             ports.LogStore
@@ -34,8 +34,8 @@ type StartSessionOptions struct {
 	Artifacts        ports.ArtifactCollector
 }
 
-func NewStartSession(store ports.Store, ids ports.IDGenerator, clock ports.Clock, runner ports.Runner, worktrees ports.WorktreeProvisioner, vault ports.SecretVault, logs ports.LogStore, timeout time.Duration, options ...StartSessionOptions) *StartSession {
-	uc := &StartSession{store: store, ids: ids, clock: clock, runner: runner, worktrees: worktrees, vault: vault, logs: logs, timeout: timeout}
+func NewStartSession(store ports.Store, ids ports.IDGenerator, clock ports.Clock, runners ports.RunnerResolver, worktrees ports.WorktreeProvisioner, vault ports.SecretVault, logs ports.LogStore, timeout time.Duration, options ...StartSessionOptions) *StartSession {
+	uc := &StartSession{store: store, ids: ids, clock: clock, runners: runners, worktrees: worktrees, vault: vault, logs: logs, timeout: timeout}
 	if len(options) > 0 {
 		uc.approvalRequired, uc.artifacts = options[0].ApprovalRequired, options[0].Artifacts
 	}
@@ -56,6 +56,7 @@ type StartSessionInput struct {
 	Secrets       []SecretBinding
 	Artifacts     []string
 	ExecutionMode string            // "", "isolated_worktree" (default) or "current_worktree" (ADR-011)
+	RunnerType    string            // "", or a profile-selected runner (ADR-014); empty = node default
 	ToolMetadata  map[string]string // non-secret tool facts persisted with the snapshot (ADR-012)
 }
 type StartSessionResult struct {
@@ -77,6 +78,15 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 		return StartSessionResult{}, fmt.Errorf("start session: %w", err)
 	}
 	in.ExecutionMode = string(executionMode)
+	requestedType := domain.RunnerType(strings.TrimSpace(in.RunnerType))
+	resolvedRunner := uc.runners.Default()
+	if requestedType != "" {
+		resolvedRunner, err = uc.runners.RunnerFor(requestedType)
+		if err != nil {
+			return StartSessionResult{}, fmt.Errorf("start session: %w", err)
+		}
+	}
+	requestedType = resolvedRunner.Type()
 	if in.BaseRef == "" {
 		in.BaseRef = "HEAD"
 	}
@@ -97,7 +107,7 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 	if len(in.Environment) != 0 {
 		return StartSessionResult{}, fmt.Errorf("start session: caller environment values are not permitted")
 	}
-	if uc.runner == nil || uc.worktrees == nil || uc.vault == nil || uc.logs == nil {
+	if uc.runners == nil || uc.worktrees == nil || uc.vault == nil || uc.logs == nil {
 		return StartSessionResult{}, fmt.Errorf("start session: execution dependencies unavailable")
 	}
 	for _, v := range in.Argv {
@@ -105,8 +115,8 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 			return StartSessionResult{}, fmt.Errorf("start session: argv contains NUL")
 		}
 	}
-	// The configured local runner is the only approved runner. No policy scripts.
-	if uc.runner.Type() != domain.RunnerTypeShell && uc.runner.Type() != domain.RunnerTypeTmux {
+	// The configured local runners are the only approved ones. No policy scripts.
+	if requestedType != domain.RunnerTypeShell && requestedType != domain.RunnerTypeTmux {
 		return StartSessionResult{}, fmt.Errorf("start session: runner denied by policy")
 	}
 	task, err := uc.store.GetTask(ctx, in.TaskID)
@@ -125,7 +135,7 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 		return StartSessionResult{}, err
 	}
 	if uc.approvalRequired {
-		return uc.createWaitingApproval(ctx, in)
+		return uc.createWaitingApproval(ctx, in, requestedType)
 	}
 	now := uc.clock.Now()
 	sidRaw, err := uc.ids.New()
@@ -160,21 +170,21 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 				return fmt.Errorf("start session: secret reference denied by policy")
 			}
 		}
-		session := domain.Session{ID: domain.ID("sess_" + string(sidRaw)), TaskID: task.ID, ProjectID: task.ProjectID, RunnerType: uc.runner.Type(), Status: domain.SessionStatusQueued, CreatedBy: in.Actor, CreatedAt: now, UpdatedAt: now, Version: 1}
+		session := domain.Session{ID: domain.ID("sess_" + string(sidRaw)), TaskID: task.ID, ProjectID: task.ProjectID, RunnerType: requestedType, Status: domain.SessionStatusQueued, CreatedBy: in.Actor, CreatedAt: now, UpdatedAt: now, Version: 1}
 		refs := make([]domain.SecretRef, 0, len(in.Secrets))
 		envNames := append([]string(nil), in.Environment...)
 		for _, b := range in.Secrets {
 			refs = append(refs, b.Ref)
 			envNames = append(envNames, b.Name)
 		}
-		snap := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapRaw)), SessionID: session.ID, RunnerType: uc.runner.Type(), ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: envNames, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUser, ExecutionMode: executionMode, ToolMetadata: copyToolMetadata(in.ToolMetadata), CreatedAt: now}
+		snap := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapRaw)), SessionID: session.ID, RunnerType: requestedType, ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: envNames, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUser, ExecutionMode: executionMode, ToolMetadata: copyToolMetadata(in.ToolMetadata), CreatedAt: now}
 		if err := tx.CreateSession(ctx, session); err != nil {
 			return err
 		}
 		if err := tx.CreateSnapshot(ctx, snap); err != nil {
 			return err
 		}
-		if _, err := tx.AppendAudit(ctx, domain.AuditEvent{ID: domain.ID("audit_" + string(auditRaw)), ProjectID: task.ProjectID, TaskID: &task.ID, SessionID: &session.ID, Actor: in.Actor, Action: "session.policy_allowed", Detail: auditDetail("%s launch policy allowed; secret references=%d", uc.runner.Type(), len(refs)), CreatedAt: now}); err != nil {
+		if _, err := tx.AppendAudit(ctx, domain.AuditEvent{ID: domain.ID("audit_" + string(auditRaw)), ProjectID: task.ProjectID, TaskID: &task.ID, SessionID: &session.ID, Actor: in.Actor, Action: "session.policy_allowed", Detail: auditDetail("%s launch policy allowed; secret references=%d", requestedType, len(refs)), CreatedAt: now}); err != nil {
 			return err
 		}
 		result = StartSessionResult{session, snap}
@@ -183,7 +193,7 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 	if err != nil {
 		return StartSessionResult{}, err
 	}
-	return uc.launch(ctx, result.Session, result.Snapshot, in.Actor, in.Secrets)
+	return uc.launch(ctx, resolvedRunner, result.Session, result.Snapshot, in.Actor, in.Secrets)
 }
 
 // StartExisting launches a queued retry successor from its persisted immutable
@@ -197,11 +207,15 @@ func (uc *StartSession) StartExisting(ctx context.Context, sessionID domain.ID, 
 	if err != nil {
 		return StartSessionResult{}, err
 	}
-	if snapshot.RunnerType != uc.runner.Type() || len(snapshot.Command) == 0 || snapshot.ResourceRef == "" || snapshot.BaseRef == "" || snapshot.Branch == "" {
+	if snapshot.RunnerType == "" || len(snapshot.Command) == 0 || snapshot.ResourceRef == "" || snapshot.BaseRef == "" || snapshot.Branch == "" {
 		return StartSessionResult{}, fmt.Errorf("start session: snapshot is not a runnable configured-runner contract")
 	}
 	if err := validateArtifactPaths(snapshot.ArtifactPaths); err != nil {
 		return StartSessionResult{}, err
+	}
+	existingRunner, err := uc.runners.RunnerFor(snapshot.RunnerType)
+	if err != nil {
+		return StartSessionResult{}, fmt.Errorf("start session: retry runner unavailable: %w", err)
 	}
 	if session.Status == domain.SessionStatusWaitingApproval {
 		// A retry inherits a fresh pending approval. Returning its durable state is
@@ -227,10 +241,10 @@ func (uc *StartSession) StartExisting(ctx context.Context, sessionID domain.ID, 
 	if err := uc.validateSnapshotMaterial(ctx, snapshot, actor); err != nil {
 		return StartSessionResult{}, err
 	}
-	return uc.launch(ctx, session, snapshot, actor, bindings)
+	return uc.launch(ctx, existingRunner, session, snapshot, actor, bindings)
 }
 
-func (uc *StartSession) launch(ctx context.Context, session domain.Session, snapshot domain.ExecutionSnapshot, actor string, bindings []SecretBinding) (result StartSessionResult, err error) {
+func (uc *StartSession) launch(ctx context.Context, runner ports.Runner, session domain.Session, snapshot domain.ExecutionSnapshot, actor string, bindings []SecretBinding) (result StartSessionResult, err error) {
 	mode, err := domain.NormalizeExecutionMode(snapshot.ExecutionMode)
 	if err != nil {
 		return StartSessionResult{}, fmt.Errorf("start session: %w", err)
@@ -309,11 +323,11 @@ func (uc *StartSession) launch(ctx context.Context, session domain.Session, snap
 	onStarted := func(runtime domain.SessionRuntime) error {
 		return uc.running(ctx, session.ID, runtime, actor)
 	}
-	if uc.runner.Type() == domain.RunnerTypeTmux {
+	if runner.Type() == domain.RunnerTypeTmux {
 		async = true
-		return uc.launchTmux(ctx, session, snapshot, actor, worktreePath, env, values, stdout, stderr, onLog, onStarted, !currentMode)
+		return uc.launchTmux(ctx, runner, session, snapshot, actor, worktreePath, env, values, stdout, stderr, onLog, onStarted, !currentMode)
 	}
-	runResult, runErr := uc.runner.Run(ctx, ports.RunRequest{SessionID: session.ID, Argv: snapshot.Command, Dir: worktreePath, Environment: env, Timeout: uc.timeout, OnStarted: onStarted, OnLog: onLog})
+	runResult, runErr := runner.Run(ctx, ports.RunRequest{SessionID: session.ID, Argv: snapshot.Command, Dir: worktreePath, Environment: env, Timeout: uc.timeout, OnStarted: onStarted, OnLog: onLog})
 	if e := uc.logs.Append(ctx, session.ID, "stdout", stdout.Close()); e != nil && runErr == nil {
 		runErr = e
 	}
@@ -357,7 +371,7 @@ func (uc *StartSession) launch(ctx context.Context, session domain.Session, snap
 // runtime metadata has been durably registered. Completion remains supervised
 // in-process when available; bootstrap reconciliation handles a later CLI
 // process observing a retained terminal pane.
-func (uc *StartSession) launchTmux(ctx context.Context, session domain.Session, snapshot domain.ExecutionSnapshot, actor, worktreePath string, env []string, values [][]byte, stdout, stderr *domain.Redactor, onLog func(string, []byte) error, onStarted func(domain.SessionRuntime) error, cleanupWorktree bool) (StartSessionResult, error) {
+func (uc *StartSession) launchTmux(ctx context.Context, runner ports.Runner, session domain.Session, snapshot domain.ExecutionSnapshot, actor, worktreePath string, env []string, values [][]byte, stdout, stderr *domain.Redactor, onLog func(string, []byte) error, onStarted func(domain.SessionRuntime) error, cleanupWorktree bool) (StartSessionResult, error) {
 	started := make(chan error, 1)
 	var once sync.Once
 	signalStarted := func(err error) { once.Do(func() { started <- err }) }
@@ -373,7 +387,7 @@ func (uc *StartSession) launchTmux(ctx context.Context, session domain.Session, 
 			signalStarted(err)
 			return err
 		}
-		runResult, runErr := uc.runner.Run(ctx, ports.RunRequest{SessionID: session.ID, Argv: snapshot.Command, Dir: worktreePath, Environment: env, Timeout: uc.timeout, OnStarted: startedCallback, OnLog: onLog})
+		runResult, runErr := runner.Run(ctx, ports.RunRequest{SessionID: session.ID, Argv: snapshot.Command, Dir: worktreePath, Environment: env, Timeout: uc.timeout, OnStarted: startedCallback, OnLog: onLog})
 		signalStarted(runErr)
 		_ = uc.completeRun(context.Background(), session, snapshot, actor, worktreePath, values, stdout, stderr, runResult, runErr)
 	}()
@@ -424,7 +438,7 @@ func (uc *StartSession) completeRun(ctx context.Context, session domain.Session,
 
 // createWaitingApproval records an immutable, non-runnable session and its
 // pending gate before secret resolution, worktree provisioning, or process spawn.
-func (uc *StartSession) createWaitingApproval(ctx context.Context, in StartSessionInput) (StartSessionResult, error) {
+func (uc *StartSession) createWaitingApproval(ctx context.Context, in StartSessionInput, runnerType domain.RunnerType) (StartSessionResult, error) {
 	now := uc.clock.Now()
 	sid, err := uc.ids.New()
 	if err != nil {
@@ -467,8 +481,8 @@ func (uc *StartSession) createWaitingApproval(ctx context.Context, in StartSessi
 		for _, binding := range in.Secrets {
 			refs, names = append(refs, binding.Ref), append(names, binding.Name)
 		}
-		session := domain.Session{ID: domain.ID("sess_" + string(sid)), TaskID: task.ID, ProjectID: task.ProjectID, RunnerType: uc.runner.Type(), Status: domain.SessionStatusWaitingApproval, CreatedBy: in.Actor, CreatedAt: now, UpdatedAt: now, Version: 1}
-		snapshot := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapID)), SessionID: session.ID, RunnerType: uc.runner.Type(), ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: names, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUserApproval, CreatedAt: now}
+		session := domain.Session{ID: domain.ID("sess_" + string(sid)), TaskID: task.ID, ProjectID: task.ProjectID, RunnerType: runnerType, Status: domain.SessionStatusWaitingApproval, CreatedBy: in.Actor, CreatedAt: now, UpdatedAt: now, Version: 1}
+		snapshot := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapID)), SessionID: session.ID, RunnerType: runnerType, ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: names, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUserApproval, CreatedAt: now}
 		approval := domain.Approval{ID: domain.ID("approval_" + string(approvalID)), TaskID: &task.ID, SessionID: &session.ID, Status: domain.ApprovalStatusPending, CreatedAt: now}
 		if err := tx.CreateSession(ctx, session); err != nil {
 			return err
@@ -716,14 +730,14 @@ func (uc *ReadLogs) Execute(ctx context.Context, id domain.ID, after int64) ([]d
 // process identity, not merely a reusable PID. Every active session produces a
 // durable reconciliation outcome so restart behavior is auditable.
 type ReconcileSessions struct {
-	store  ports.Store
-	ids    ports.IDGenerator
-	clock  ports.Clock
-	runner ports.Runner
+	store   ports.Store
+	ids     ports.IDGenerator
+	clock   ports.Clock
+	runners ports.RunnerResolver
 }
 
-func NewReconcileSessions(store ports.Store, ids ports.IDGenerator, clock ports.Clock, runner ports.Runner) *ReconcileSessions {
-	return &ReconcileSessions{store, ids, clock, runner}
+func NewReconcileSessions(store ports.Store, ids ports.IDGenerator, clock ports.Clock, runners ports.RunnerResolver) *ReconcileSessions {
+	return &ReconcileSessions{store, ids, clock, runners}
 }
 func (uc *ReconcileSessions) Execute(ctx context.Context) error {
 	active, err := uc.store.ListActiveSessions(ctx)
@@ -744,13 +758,19 @@ func (uc *ReconcileSessions) Execute(ctx context.Context) error {
 			if domain.IsSessionTerminal(cur.Status) {
 				return nil
 			}
-			live := cur.Status == domain.SessionStatusRunning && cur.Runtime != nil && uc.runner != nil && uc.runner.IsRunning(*cur.Runtime)
+			sessionRunner, rErr := uc.runners.RunnerFor(cur.RunnerType)
+			if rErr != nil {
+				// The session names a runner this node no longer provides;
+				// fail it closed with an auditable reason below via live=false.
+				sessionRunner = nil
+			}
+			live := cur.Status == domain.SessionStatusRunning && cur.Runtime != nil && sessionRunner != nil && sessionRunner.IsRunning(*cur.Runtime)
 			if live {
 				_, e = tx.AppendAudit(ctx, domain.AuditEvent{ID: domain.ID("audit_" + string(raw)), ProjectID: cur.ProjectID, TaskID: &cur.TaskID, SessionID: &cur.ID, Actor: "system", Action: "session.reconciled", Detail: "verified live local runner process identity; session remains running", CreatedAt: now})
 				return e
 			}
 			if cur.Status == domain.SessionStatusRunning && cur.Runtime != nil {
-				if completed, ok := uc.runner.(ports.RunnerCompletion); ok {
+				if completed, ok := sessionRunner.(ports.RunnerCompletion); ok {
 					if result, done := completed.Completed(*cur.Runtime); done {
 						final := domain.SessionStatusSucceeded
 						if result.TimedOut {

@@ -15,12 +15,11 @@ current-path discovery, longest-prefix resource matching, dynamic projects,
 auto task creation, config-defined execution profiles (`run.profiles`), and
 both execution modes through ADR-011. See docs/USER_GUIDE.md §Fast Run.
 
-**Implemented additionally (2026-08-24, ADR-013):** continuation with
-imported redacted history (`agents run --continue [--global]`) backed by
-immutable history bundles.
+**Implemented additionally (2026-08-24):** continuation with imported
+redacted history (`--continue`, ADR-013); per-profile runners with
+interactive-by-default selection (ADR-014).
 
-**Still planned below:** interactive-by-default profile selection,
-per-profile runners, and provider/model references.
+**Still planned below:** provider/model references.
 
 #### Product behavior to implement
 

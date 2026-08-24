@@ -164,9 +164,18 @@ type Runner interface {
 	Type() domain.RunnerType
 	Run(ctx context.Context, request RunRequest) (RunResult, error)
 	Cancel(ctx context.Context, runtime domain.SessionRuntime) error
-	// IsRunning verifies that the recorded process identity still owns the PID.
-	// A PID-only check is unsafe after supervisor restart because PIDs recycle.
+	// IsRunning verifies the persisted process identity of a running session
+	// during restart reconciliation.
 	IsRunning(runtime domain.SessionRuntime) bool
+}
+
+// RunnerResolver returns the runner implementation for a session's runner
+// type (ADR-014): profiles may select shell or tmux independently of the
+// node default. Implementations must fail closed for unavailable types.
+type RunnerResolver interface {
+	RunnerFor(t domain.RunnerType) (Runner, error)
+	// Default is the node-wide runner used when a launch does not name one.
+	Default() Runner
 }
 
 // TerminalAttacher is deliberately separate from Runner: only local tmux

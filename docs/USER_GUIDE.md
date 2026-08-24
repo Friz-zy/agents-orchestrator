@@ -370,6 +370,11 @@ agents run --data-dir ./data --continue "summarize what happened"
 agents run --data-dir ./data --continue --global "and then"
 ```
 
+Profiles may omit `runner` to inherit the node default, or pin `shell` /
+`tmux` individually (ADR-014). When you run `agents run` without choosing a
+profile and exactly one interactive-capable profile exists, it is selected
+automatically; ambiguous setups list the candidates and exit.
+
 The newest terminal session of the discovered project (or any project with
 `--global`) provides a bounded, already-redacted context tail delivered to the
 agent as the final argument, together with your new request. An immutable

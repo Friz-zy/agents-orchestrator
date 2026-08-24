@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/rzv/agents-orchestrator/internal/application"
@@ -40,20 +41,23 @@ func runRun(args []string, dataDir string) {
 	defer p1.Store.Close()
 
 	actor, _ := fs.get("actor")
-	profileName, _ := fs.get("profile")
-
 	cfg, err := loadConfig(cfgContainer)
 	if err != nil {
 		fatal("%v", err)
 	}
-	profile, err := resolveProfile(cfg, profileName)
+	profileFlag, _ := fs.get("profile")
+	profileName, profile, err := resolveProfile(cfg, profileFlag)
 	if err != nil {
 		fatal("%v", err)
 	}
-	if profile.Runner != cfg.Runner.Type {
-		fatal("run: profile runner %q does not match the configured runner %q; per-profile runners are not available yet", profile.Runner, cfg.Runner.Type)
+	resolvedRunnerType := profile.Runner
+	if resolvedRunnerType == "" {
+		resolvedRunnerType = cfg.Runner.Type
 	}
-	if profile.AgentType != "" && cfg.Runner.Type != "shell" {
+	if resolvedRunnerType != "shell" && resolvedRunnerType != "tmux" {
+		fatal("run: resolved runner %q is not available on this node", resolvedRunnerType)
+	}
+	if profile.AgentType != "" && resolvedRunnerType != "shell" {
 		fatal("run: agent profiles require the shell runner; agentapi owns its own PTY")
 	}
 	mode := canonicalExecutionMode(mustFlagOrEmpty(fs, "mode"))
@@ -76,6 +80,9 @@ func runRun(args []string, dataDir string) {
 	}
 	if continueMode && profile.Interactive {
 		fatal("run: --continue is not available for interactive tmux profiles")
+	}
+	if profile.Interactive && resolvedRunnerType != "tmux" {
+		fatal("run: interactive profiles require the tmux runner")
 	}
 
 	var toolMetadata map[string]string
@@ -133,19 +140,20 @@ func runRun(args []string, dataDir string) {
 		Argv:          argv,
 		Secrets:       secretBindings(secretsFlag),
 		ExecutionMode: mode,
+		RunnerType:    resolvedRunnerType,
 		ToolMetadata:  toolMetadata,
 	})
 	if err != nil {
 		fatal("%v", err)
 	}
 
-	fmt.Printf("run resolved: kind=%s project=%s task=%s\n", resolved.DiscoveryKind, resolved.Project.ID, resolved.Task.ID)
+	fmt.Printf("run resolved: kind=%s project=%s task=%s profile=%s\n", resolved.DiscoveryKind, resolved.Project.ID, resolved.Task.ID, profileName)
 	if resolved.DynamicProj {
 		fmt.Printf("  dynamic project resource: %s (%s)\n", resolved.Resource.ID, resolved.Resource.URI)
 	}
 	printSession(started.Session)
 	fmt.Printf("  snapshot id: %s\n", started.Snapshot.ID)
-	if started.Session.Status == domain.SessionStatusRunning && profile.Runner == "tmux" {
+	if started.Session.Status == domain.SessionStatusRunning && resolvedRunnerType == "tmux" {
 		fmt.Printf("\nInteractive session is running. Attach with:\n")
 		fmt.Printf("  agents session attach --data-dir %s --id %s\n", dataDir, started.Session.ID)
 	}
@@ -205,19 +213,41 @@ func loadConfig(container *bootstrap.Container) (v1.Config, error) {
 	return cfg, nil
 }
 
-func resolveProfile(cfg v1.Config, explicit string) (v1.RunProfile, error) {
+// resolveProfile picks a profile by explicit name, then default_profile, and
+// finally falls back to the single interactive-capable profile when exactly
+// one exists (ROADMAP Fast Run step 7: default agents run to an interactive-
+// capable adapter). Ambiguity fails closed with the candidate list.
+func resolveProfile(cfg v1.Config, explicit string) (string, v1.RunProfile, error) {
 	name := strings.TrimSpace(explicit)
 	if name == "" {
 		name = strings.TrimSpace(cfg.Run.DefaultProfile)
 	}
 	if name == "" {
-		return v1.RunProfile{}, fmt.Errorf("run: no execution profile configured; add run.profiles and run.default_profile to config.yaml or pass --profile")
+		var candidates []string
+		for candidate, profile := range cfg.Run.Profiles {
+			runner := profile.Runner
+			if runner == "" {
+				runner = cfg.Runner.Type
+			}
+			if profile.Interactive && runner == "tmux" {
+				candidates = append(candidates, candidate)
+			}
+		}
+		if len(candidates) == 1 {
+			name = candidates[0]
+		} else if len(cfg.Run.Profiles) > 0 {
+			sort.Strings(candidates)
+			return "", v1.RunProfile{}, fmt.Errorf("run: pass --profile or set run.default_profile; interactive-capable profiles: %v", candidates)
+		}
+	}
+	if name == "" {
+		return "", v1.RunProfile{}, fmt.Errorf("run: no execution profile configured; add run.profiles and run.default_profile to config.yaml or pass --profile")
 	}
 	profile, ok := cfg.Run.Profiles[name]
 	if !ok {
-		return v1.RunProfile{}, fmt.Errorf("run: profile %q is not defined in config.yaml", name)
+		return "", v1.RunProfile{}, fmt.Errorf("run: profile %q is not defined in config.yaml", name)
 	}
-	return profile, nil
+	return name, profile, nil
 }
 
 // splitRunArgs separates known flags from the positional request. The request

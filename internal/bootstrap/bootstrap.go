@@ -24,6 +24,7 @@ import (
 	"github.com/rzv/agents-orchestrator/internal/adapters/worktree"
 	"github.com/rzv/agents-orchestrator/internal/application"
 	"github.com/rzv/agents-orchestrator/internal/config/v1"
+	"github.com/rzv/agents-orchestrator/internal/domain"
 	"github.com/rzv/agents-orchestrator/internal/ports"
 )
 
@@ -165,16 +166,17 @@ func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: parse validated runner timeout: %w", err)
 	}
-	var runner ports.Runner
-	switch cfg.Runner.Type {
-	case "shell":
-		runner = shell.New()
-	case "tmux":
-		runner = tmux.New()
-	default:
-		return nil, fmt.Errorf("bootstrap: validated runner type is unavailable")
+	// ADR-014: both local runners are constructed; the node default comes from
+	// config and profiles may select either per launch.
+	runners := map[domain.RunnerType]ports.Runner{
+		domain.RunnerTypeShell: shell.New(),
+		domain.RunnerTypeTmux:  tmux.New(),
 	}
-	attacher, _ := runner.(ports.TerminalAttacher)
+	resolver, err := application.NewStaticRunnerResolver(domain.RunnerType(cfg.Runner.Type), runners)
+	if err != nil {
+		return nil, fmt.Errorf("bootstrap: validated runner type is unavailable: %w", err)
+	}
+	attacher, _ := runners[domain.RunnerTypeTmux].(ports.TerminalAttacher)
 	p := &Phase1{
 		Store:           store,
 		RegisterProject: application.NewRegisterProject(store, ids, clock, canon),
@@ -182,14 +184,14 @@ func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
 		TransitionTask:  application.NewTransitionTask(store, ids, clock),
 		GetTask:         application.NewGetTask(store),
 		CreateSession:   application.NewCreateSession(store, ids, clock),
-		CancelSession:   application.NewCancelSessionWithRunner(store, ids, clock, runner),
+		CancelSession:   application.NewCancelSessionWithRunner(store, ids, clock, resolver),
 		RetrySession:    application.NewRetrySession(store, ids, clock),
 		GetSession:      application.NewGetSession(store),
 		ReadAudit:       application.NewReadAudit(store),
 		VerifyAudit:     application.NewVerifyAudit(store),
-		StartSession:    application.NewStartSession(store, ids, clock, runner, worktree.New(c.DataDir.Root()), keyVault, logstore.New(c.DataDir.Root()), timeout, application.StartSessionOptions{ApprovalRequired: cfg.Policy.ApprovalRequired, Artifacts: artifacts.New(c.DataDir.Root())}),
+		StartSession:    application.NewStartSession(store, ids, clock, resolver, worktree.New(c.DataDir.Root()), keyVault, logstore.New(c.DataDir.Root()), timeout, application.StartSessionOptions{ApprovalRequired: cfg.Policy.ApprovalRequired, Artifacts: artifacts.New(c.DataDir.Root())}),
 		ReadLogs:        application.NewReadLogs(logstore.New(c.DataDir.Root())),
-		Reconcile:       application.NewReconcileSessions(store, ids, clock, runner),
+		Reconcile:       application.NewReconcileSessions(store, ids, clock, resolver),
 		DecideApproval:  application.NewDecideApproval(store, ids, clock, application.LocalApprovalAuthorizer{}),
 		GetApproval:     application.NewGetApproval(store),
 		ListApprovals:   application.NewListApprovals(store),

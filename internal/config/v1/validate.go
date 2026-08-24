@@ -53,7 +53,7 @@ func validateRun(r RunConfig) error {
 			return fmt.Errorf("profile name must not be empty")
 		}
 		switch profile.Runner {
-		case "shell", "tmux":
+		case "", "shell", "tmux": // empty inherits the node default (ADR-014)
 		default:
 			return fmt.Errorf("profile %q: runner %q is not supported; only shell and tmux", name, profile.Runner)
 		}
@@ -70,7 +70,10 @@ func validateRun(r RunConfig) error {
 		if err := validateAgentProfile(name, profile); err != nil {
 			return err
 		}
-		if profile.Interactive && profile.Runner != "tmux" {
+		// Interactive consistency is enforced here only when the profile pins
+		// an explicit runner; inherited defaults are checked at composition
+		// time where the node default is known (ADR-014).
+		if profile.Interactive && profile.Runner != "" && profile.Runner != "tmux" {
 			return fmt.Errorf("profile %q: interactive requires the tmux runner", name)
 		}
 		switch profile.Mode {

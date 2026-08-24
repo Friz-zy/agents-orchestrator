@@ -173,7 +173,7 @@ func newFakeStartWithOptions(t *testing.T, secret []byte, taskID domain.ID, opti
 	worktrees := &fakeWorktree{path: "/owned/worktree"}
 	logs := &fakeLogs{}
 	vault := &fakeVault{values: map[string][]byte{ref.Scope + "/" + ref.ID: append([]byte(nil), secret...)}}
-	return application.NewStartSession(h.store, h.ids, h.clock, runner, worktrees, vault, logs, time.Second, options), h.store, runner, worktrees, logs, taskID, ref
+	return application.NewStartSession(h.store, h.ids, h.clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner}), worktrees, vault, logs, time.Second, options), h.store, runner, worktrees, logs, taskID, ref
 }
 
 func TestStartSessionFakeRunnerRecordsTimeout(t *testing.T) {
@@ -205,7 +205,7 @@ func TestApprovalGateNeverSpawnsBeforeApproved(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &fakeRunner{runtime: domain.SessionRuntime{ProcessIdentity: "runner"}}
-	start := application.NewStartSession(h.store, h.ids, h.clock, runner, &fakeWorktree{path: t.TempDir()}, &fakeVault{values: map[string][]byte{}}, &fakeLogs{}, time.Second, application.StartSessionOptions{ApprovalRequired: true})
+	start := application.NewStartSession(h.store, h.ids, h.clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner}), &fakeWorktree{path: t.TempDir()}, &fakeVault{values: map[string][]byte{}}, &fakeLogs{}, time.Second, application.StartSessionOptions{ApprovalRequired: true})
 	created, err := start.Execute(ctx, application.StartSessionInput{TaskID: task.ID, Actor: "local", Argv: []string{"fake"}})
 	if err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestApprovalGateDefersSecretResolutionUntilApprovedLaunch(t *testing.T) {
 	secretRef := domain.SecretRef{ID: "token", Scope: "project:" + string(project.Project.ID)}
 	vault := &fakeVault{values: map[string][]byte{secretRef.Scope + "/" + secretRef.ID: []byte("secret")}}
 	runner := &fakeRunner{runtime: domain.SessionRuntime{ProcessIdentity: "runner"}}
-	start := application.NewStartSession(h.store, h.ids, h.clock, runner, &fakeWorktree{path: t.TempDir()}, vault, &fakeLogs{}, time.Second, application.StartSessionOptions{ApprovalRequired: true})
+	start := application.NewStartSession(h.store, h.ids, h.clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner}), &fakeWorktree{path: t.TempDir()}, vault, &fakeLogs{}, time.Second, application.StartSessionOptions{ApprovalRequired: true})
 	created, err := start.Execute(ctx, application.StartSessionInput{TaskID: task.ID, Actor: "local", Argv: []string{"fake"}, Secrets: []application.SecretBinding{{Name: "TOKEN", Ref: secretRef}}})
 	if err != nil || created.Session.Status != domain.SessionStatusWaitingApproval || vault.resolves != 0 {
 		t.Fatalf("gated create=%+v resolves=%d err=%v", created, vault.resolves, err)
@@ -313,7 +313,7 @@ func TestApprovalGatedRetryRequiresFreshApprovalBeforeLaunch(t *testing.T) {
 	if err != nil || first.Session.Status != domain.SessionStatusWaitingApproval {
 		t.Fatalf("gated start=%+v err=%v", first, err)
 	}
-	if _, err := application.NewCancelSessionWithRunner(store, ids, clock, runner).Execute(ctx, application.CancelSessionInput{SessionID: first.Session.ID, Actor: "local"}); err != nil {
+	if _, err := application.NewCancelSessionWithRunner(store, ids, clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner})).Execute(ctx, application.CancelSessionInput{SessionID: first.Session.ID, Actor: "local"}); err != nil {
 		t.Fatal(err)
 	}
 	retry, err := application.NewRetrySession(store, ids, clock).Execute(ctx, application.RetrySessionInput{PredecessorID: first.Session.ID, Actor: "local"})
@@ -421,7 +421,7 @@ func TestCancelSessionFakeRunnerSignalsRecordedProcessGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &fakeRunner{}
-	if _, err := application.NewCancelSessionWithRunner(h.store, h.ids, h.clock, runner).Execute(ctx, application.CancelSessionInput{SessionID: "session", Actor: "operator"}); err != nil {
+	if _, err := application.NewCancelSessionWithRunner(h.store, h.ids, h.clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner})).Execute(ctx, application.CancelSessionInput{SessionID: "session", Actor: "operator"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(runner.canceled) != 1 || runner.canceled[0].ProcessGroup != 700 {
@@ -528,7 +528,8 @@ func TestRestartReconciliationFailsDeadRunnerWithAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := &counterGen{}
-	reconcile := application.NewReconcileSessions(store, ids, &fakeClock{t: now}, &fakeRunner{})
+	cancelFake := &fakeRunner{}
+	reconcile := application.NewReconcileSessions(store, ids, &fakeClock{t: now}, application.MustStaticRunnerResolver(cancelFake.Type(), map[domain.RunnerType]ports.Runner{cancelFake.Type(): cancelFake}))
 	if err := reconcile.Execute(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -577,7 +578,7 @@ func TestRestartReconciliationAuditsLiveDeadAndReusedPID(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := &fakeRunner{running: map[string]bool{"live": true}}
-	if err := application.NewReconcileSessions(store, &counterGen{}, &fakeClock{t: now}, runner).Execute(ctx); err != nil {
+	if err := application.NewReconcileSessions(store, &counterGen{}, &fakeClock{t: now}, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner})).Execute(ctx); err != nil {
 		t.Fatal(err)
 	}
 	live, _ := store.GetSession(ctx, "session-live")
@@ -638,7 +639,7 @@ func TestIntegrationCancelSessionStopsRunningProcessGroup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	start := application.NewStartSession(store, ids, clock, runner, worktree.New(root), v, logstore.New(root), time.Minute)
+	start := application.NewStartSession(store, ids, clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner}), worktree.New(root), v, logstore.New(root), time.Minute)
 	done := make(chan error, 1)
 	go func() {
 		_, err := start.Execute(ctx, application.StartSessionInput{TaskID: task.ID, Argv: []string{"/bin/sh", "-c", "sleep 30 & wait"}})
@@ -657,7 +658,7 @@ func TestIntegrationCancelSessionStopsRunningProcessGroup(t *testing.T) {
 	if active.ID == "" {
 		t.Fatal("session never reached running")
 	}
-	canceled, err := application.NewCancelSessionWithRunner(store, ids, clock, runner).Execute(ctx, application.CancelSessionInput{SessionID: active.ID, Actor: "test"})
+	canceled, err := application.NewCancelSessionWithRunner(store, ids, clock, application.MustStaticRunnerResolver(runner.Type(), map[domain.RunnerType]ports.Runner{runner.Type(): runner})).Execute(ctx, application.CancelSessionInput{SessionID: active.ID, Actor: "test"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -722,7 +723,7 @@ func TestIntegrationStartSessionRedactsDurableLogsAndDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 	logs := logstore.New(root)
-	start := application.NewStartSession(store, ids, clock, shell.New(), worktree.New(root), v, logs, time.Minute)
+	start := application.NewStartSession(store, ids, clock, application.MustStaticRunnerResolver(domain.RunnerTypeShell, map[domain.RunnerType]ports.Runner{domain.RunnerTypeShell: shell.New()}), worktree.New(root), v, logs, time.Minute)
 	result, err := start.Execute(ctx, application.StartSessionInput{TaskID: task.ID, Actor: "test", Argv: []string{"/bin/sh", "-c", "printf '%s\\n' \"$TOKEN\"; printf '%s\\n' \"$TOKEN\" >&2"}, Secrets: []application.SecretBinding{{Name: "TOKEN", Ref: ref}}})
 	if err != nil {
 		t.Fatal(err)
@@ -811,7 +812,7 @@ func TestStartSessionRejectsKnownSecretLiteralBeforePersistence(t *testing.T) {
 	if err := v.Put(ctx, ref, []byte(secret)); err != nil {
 		t.Fatal(err)
 	}
-	start := application.NewStartSession(store, ids, clock, shell.New(), worktree.New(root), v, logstore.New(root), time.Minute)
+	start := application.NewStartSession(store, ids, clock, application.MustStaticRunnerResolver(domain.RunnerTypeShell, map[domain.RunnerType]ports.Runner{domain.RunnerTypeShell: shell.New()}), worktree.New(root), v, logstore.New(root), time.Minute)
 	for _, literal := range domain.SecretVariants([][]byte{[]byte(secret)}) {
 		_, err = start.Execute(ctx, application.StartSessionInput{TaskID: task.ID, Argv: []string{"/bin/echo", string(literal)}, Secrets: []application.SecretBinding{{Name: "TOKEN", Ref: ref}}})
 		if err == nil || strings.Contains(err.Error(), secret) || strings.Contains(err.Error(), string(literal)) {
