@@ -335,6 +335,32 @@ Management events `secret.stored` / `secret.rotated` are recorded in the audit
 trail with reference metadata only. Secret values are injected into sessions
 with `--secret NAME=proj_xxx:api-key` at `session start`.
 
+## Container Runner
+
+Sessions can execute inside docker/podman containers (ADR-016):
+
+```yaml
+runner:
+  type: shell            # node default stays shell
+  timeout: 1h
+  container:
+    binary: docker       # or podman
+    image: alpine:3.20@sha256:<digest>   # required to enable the runner
+    mount_target: /workspace
+run:
+  profiles:
+    in-container:
+      runner: container          # or omit to inherit the default
+      command: ["/bin/sh", "-c"]
+      mode: isolated_worktree    # mounts the provisioned worktree
+```
+
+Exactly one host directory is mounted read-write at `mount_target`: the
+provisioned worktree (isolated mode) or the project resource directory
+(current mode). Vault secrets are injected through a temporary 0600 env file
+and never appear on the command line. Cancellation stops the container;
+restart reconciliation inspects it directly.
+
 ## Fast Run (`agents run`)
 
 Fast run resolves your current directory to a project and launches a session

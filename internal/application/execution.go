@@ -116,7 +116,7 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 		}
 	}
 	// The configured local runners are the only approved ones. No policy scripts.
-	if requestedType != domain.RunnerTypeShell && requestedType != domain.RunnerTypeTmux {
+	if requestedType != domain.RunnerTypeShell && requestedType != domain.RunnerTypeTmux && requestedType != domain.RunnerTypeContainer {
 		return StartSessionResult{}, fmt.Errorf("start session: runner denied by policy")
 	}
 	task, err := uc.store.GetTask(ctx, in.TaskID)

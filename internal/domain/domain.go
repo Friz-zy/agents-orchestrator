@@ -65,8 +65,9 @@ const (
 type RunnerType string
 
 const (
-	RunnerTypeShell RunnerType = "shell"
-	RunnerTypeTmux  RunnerType = "tmux"
+	RunnerTypeShell     RunnerType = "shell"
+	RunnerTypeTmux      RunnerType = "tmux"
+	RunnerTypeContainer RunnerType = "container"
 )
 
 // Project is a namespace and resource/policy owner.

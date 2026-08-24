@@ -137,8 +137,13 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
 - **9. Provider/model ссылки профилей — выполнено**: опциональные
   provider/model в профилях (reference tokens), персистенция в snapshot tool
   metadata и audit run.resolved; Fast Run полностью закрыт по роадмапу.
-- Остатков Fast Run нет; дальнейшие пункты роадмапа требуют внешних сервисов
-  или dependency-решений (см. ROADMAP deferrals).
+- Остатков Fast Run нет.
+- **11. Container runner (Docker/Podman) — выполнено (ADR-016)**: внешний
+  CLI-режим без SDK-зависимостей; один bind-mount каталога сессии;
+  секреты через 0600 --env-file; отмена/реконсиляция по имени контейнера
+  (RunnerSession); lifecycle-тесты со skip-probe для sandbox-сред.
+- Дальнейшие пункты роадмапа: proxy epic (следующая фаза), schedules,
+  external backends, DAG, RBAC — требуют своих dependency/сервисных решений.
 
 ### Фаза 6 — CLI Agent Adapter через coder/agentapi — выполнена
 

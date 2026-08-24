@@ -117,6 +117,23 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Container Runner — Docker/Podman (ADR-016)
+
+- **`runner.type: container`** with optional `container.binary`
+  (docker|podman), required `container.image`, and `container.mount_target`
+  (default /workspace); profiles may select it per launch through the
+  ADR-014 resolver.
+- **External CLI mode, zero SDK dependencies**: the engine binary is invoked
+  exactly like tmux/git/agentapi; supply-chain review reduces to the
+  operator's image pin (digest form recommended) — no new Go modules.
+- **Security posture**: single read-write bind mount of the session
+  directory only; vault secrets travel via a 0600 `--env-file` that never
+  enters argv/logs/snapshots and is removed after start; cancellation stops
+  the container by recorded name; restart reconciliation inspects the
+  surviving container directly.
+- Lifecycle tests probe the environment first and skip on sandboxes that
+  forbid container creation; composition/validation coverage always runs.
+
 ## Terminal WebSocket Item Closed (ADR-015)
 
 - ROADMAP P1-2 closed as superseded: the agentapi surface (messages/message/

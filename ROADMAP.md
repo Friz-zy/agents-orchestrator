@@ -295,6 +295,12 @@ logic.
 
 ### Docker Runner (Phase 5)
 
+**Implemented (2026-08-24, ADR-016, renamed "container runner"):** sessions
+execute inside docker/podman containers driven through the engine CLI — zero
+SDK dependencies. Single read-write bind mount of the session directory,
+secrets via 0600 env-file (never argv), name-keyed cancellation and
+reconciliation. The hardening items below remain as follow-ups:
+
 - Read-only root filesystem mounts.
 - Non-root default user.
 - Dropped Linux capabilities.

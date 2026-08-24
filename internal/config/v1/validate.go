@@ -53,7 +53,7 @@ func validateRun(r RunConfig) error {
 			return fmt.Errorf("profile name must not be empty")
 		}
 		switch profile.Runner {
-		case "", "shell", "tmux": // empty inherits the node default (ADR-014)
+		case "", "shell", "tmux", "container": // empty inherits the node default (ADR-014)/016
 		default:
 			return fmt.Errorf("profile %q: runner %q is not supported; only shell and tmux", name, profile.Runner)
 		}
@@ -110,9 +110,9 @@ func validateNode(n NodeConfig) error {
 
 func validateRunner(r RunnerConfig) error {
 	switch r.Type {
-	case "shell", "tmux":
+	case "shell", "tmux", "container":
 	default:
-		return fmt.Errorf("type %q is not supported; only local shell and tmux are available; docker/k8s/scion are deferred", r.Type)
+		return fmt.Errorf("type %q is not supported; only local shell, tmux and container are available; k8s/scion are deferred", r.Type)
 	}
 
 	if strings.TrimSpace(r.Timeout) == "" {
@@ -121,7 +121,43 @@ func validateRunner(r RunnerConfig) error {
 	if _, err := time.ParseDuration(r.Timeout); err != nil {
 		return fmt.Errorf("timeout %q is not a valid Go duration: %w", r.Timeout, err)
 	}
+	return validateContainer(r.Container, r.Type == "container")
+}
+
+func validateContainer(c ContainerConfig, required bool) error {
+	switch c.Binary {
+	case "", "docker", "podman":
+	default:
+		return fmt.Errorf("container.binary %q is not supported; use docker or podman", c.Binary)
+	}
+	if required && strings.TrimSpace(c.Image) == "" {
+		return fmt.Errorf("container.image is required when the container runner is selected")
+	}
+	if strings.TrimSpace(c.Image) != "" && !validImageToken(c.Image) {
+		return fmt.Errorf("container.image %q contains characters outside [A-Za-z0-9.:/_-@]", c.Image)
+	}
+	if strings.TrimSpace(c.MountTarget) != "" &&
+		(!strings.HasPrefix(c.MountTarget, "/") || strings.Contains(c.MountTarget, "..")) {
+		return fmt.Errorf("container.mount_target %q must be an absolute in-container path without '..'", c.MountTarget)
+	}
 	return nil
+}
+
+// validImageToken mirrors the adapter's image reference charset at config
+// validation time so misconfiguration fails before bootstrap.
+func validImageToken(image string) bool {
+	if image == "" || len(image) > 512 {
+		return false
+	}
+	for _, c := range image {
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.' || c == ':' || c == '/' || c == '_' || c == '-' || c == '@':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // CheckLegacyKeys scans raw YAML top-level keys for superseded entries and

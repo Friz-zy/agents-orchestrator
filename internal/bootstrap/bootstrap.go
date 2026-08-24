@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rzv/agents-orchestrator/internal/adapters/artifacts"
+	"github.com/rzv/agents-orchestrator/internal/adapters/container"
 	"github.com/rzv/agents-orchestrator/internal/adapters/datadir"
 	"github.com/rzv/agents-orchestrator/internal/adapters/idgen"
 	"github.com/rzv/agents-orchestrator/internal/adapters/logstore"
@@ -171,6 +172,14 @@ func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
 	runners := map[domain.RunnerType]ports.Runner{
 		domain.RunnerTypeShell: shell.New(),
 		domain.RunnerTypeTmux:  tmux.New(),
+	}
+	if cfg.Runner.Container.Image != "" {
+		containerRunner, cerr := container.New(cfg.Runner.Container.Binary,
+			cfg.Runner.Container.Image, cfg.Runner.Container.MountTarget)
+		if cerr != nil {
+			return nil, fmt.Errorf("bootstrap: container runner: %w", cerr)
+		}
+		runners[domain.RunnerTypeContainer] = containerRunner
 	}
 	resolver, err := application.NewStaticRunnerResolver(domain.RunnerType(cfg.Runner.Type), runners)
 	if err != nil {

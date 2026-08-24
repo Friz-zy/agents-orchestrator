@@ -153,7 +153,7 @@ func ValidateSession(s Session) error {
 // isValidRunnerType reports whether t is a known v1 runner type.
 func isValidRunnerType(t RunnerType) bool {
 	switch t {
-	case RunnerTypeShell, RunnerTypeTmux:
+	case RunnerTypeShell, RunnerTypeTmux, RunnerTypeContainer:
 		return true
 	}
 	return false

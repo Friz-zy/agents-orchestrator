@@ -6,14 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
-	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/rzv/agents-orchestrator/internal/adapters/internal/procutil"
 	"github.com/rzv/agents-orchestrator/internal/domain"
 	"github.com/rzv/agents-orchestrator/internal/ports"
 )
@@ -52,7 +50,7 @@ func (r *Runner) Run(ctx context.Context, req ports.RunRequest) (ports.RunResult
 	if err := cmd.Start(); err != nil {
 		return ports.RunResult{}, fmt.Errorf("shell runner: start: %w", err)
 	}
-	identity, err := processIdentity(cmd.Process.Pid)
+	identity, err := procutil.Identity(cmd.Process.Pid)
 	if err != nil {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
@@ -157,32 +155,10 @@ func (r *Runner) IsRunning(runtime domain.SessionRuntime) bool {
 	if runtime.PID <= 0 || runtime.ProcessIdentity == "" {
 		return false
 	}
-	identity, err := processIdentity(runtime.PID)
+	identity, err := procutil.Identity(runtime.PID)
 	return err == nil && identity == runtime.ProcessIdentity
 }
 
-// processIdentity uses Linux's immutable per-process start time. The identity
-// is recorded at spawn and prevents a later PID reuse from being reconciled or
-// signalled as though it were the original process.
-func processIdentity(pid int) (string, error) {
-	if pid <= 0 {
-		return "", fmt.Errorf("invalid pid")
-	}
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
-	if err != nil {
-		return "", err
-	}
-	end := strings.LastIndexByte(string(b), ')')
-	if end < 0 {
-		return "", fmt.Errorf("invalid proc stat")
-	}
-	fields := strings.Fields(string(b)[end+1:])
-	// Fields after comm begin at kernel field 3; starttime is field 22.
-	if len(fields) <= 19 {
-		return "", fmt.Errorf("incomplete proc stat")
-	}
-	return "linux-starttime:" + fields[19], nil
-}
 func Env(name, value string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("shell runner: empty environment name")

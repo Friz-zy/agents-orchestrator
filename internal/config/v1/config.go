@@ -42,9 +42,25 @@ type NodeConfig struct {
 // shell and tmux are local runners. Docker/k8s/scion remain deferred.
 type RunnerConfig struct {
 	// Type selects the runner adapter.
-	Type string `yaml:"type" json:"type" schemaEnum:"shell,tmux"`
+	Type string `yaml:"type" json:"type" schemaEnum:"shell,tmux,container"`
 	// Timeout is a Go duration string applied to one session attempt.
 	Timeout string `yaml:"timeout" json:"timeout"`
+	// Container configures the docker/podman engine runner (ADR-016).
+	Container ContainerConfig `yaml:"container,omitempty" json:"container,omitempty"`
+}
+
+// ContainerConfig pins the external engine CLI and image for container runs.
+// No SDK dependency is used; supply-chain review reduces to the operator's
+// pinned image reference (digest form recommended).
+type ContainerConfig struct {
+	// Binary is the engine CLI: docker or podman. Default docker.
+	Binary string `yaml:"binary,omitempty" json:"binary,omitempty" schemaEnum:",docker,podman"`
+	// Image is required when the node default or a profile selects the
+	// container runner. Digest-pinned references are recommended.
+	Image string `yaml:"image,omitempty" json:"image,omitempty"`
+	// MountTarget is the in-container path for the session directory.
+	// Default /workspace.
+	MountTarget string `yaml:"mount_target,omitempty" json:"mount_target,omitempty"`
 }
 
 // PolicyConfig defines the Phase-3 local approval gate.
@@ -58,9 +74,9 @@ type PolicyConfig struct {
 // appended as the final argument. No secret values are permitted here; secret
 // access stays bound to SecretRefs at session start.
 type RunProfile struct {
-	// Runner selects the adapter for this profile: shell or tmux. Empty
-	// inherits the node default (ADR-014).
-	Runner string `yaml:"runner,omitempty" json:"runner,omitempty" schemaEnum:",shell,tmux"`
+	// Runner selects the adapter for this profile: shell, tmux or container.
+	// Empty inherits the node default (ADR-014).
+	Runner string `yaml:"runner,omitempty" json:"runner,omitempty" schemaEnum:",shell,tmux,container"`
 	// Command is the argv template to execute. Every element must be
 	// non-empty and free of NUL bytes. For agent profiles it is the agent
 	// command passed to agentapi after `--`; the user request is appended as

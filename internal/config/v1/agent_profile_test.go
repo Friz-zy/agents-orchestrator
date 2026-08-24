@@ -162,3 +162,76 @@ run:
 		}
 	}
 }
+
+func TestContainerRunnerConfig(t *testing.T) {
+	base := `
+version: 1
+node:
+  operator: local
+runner:
+  type: container
+  timeout: 30m
+  container:
+    binary: podman
+    mount_target: /work
+`
+	// Missing image with the container runner selected must fail.
+	cfg, err := DecodeYAMLStrict([]byte(base))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "container.image is required") {
+		t.Fatalf("missing image accepted: %v", err)
+	}
+
+	valid := base + "    image: localhost/agents:latest@sha256:abcd\n"
+	cfg, err = DecodeYAMLStrict([]byte(valid))
+	if err != nil {
+		t.Fatalf("valid decode: %v", err)
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("valid container config rejected: %v", err)
+	}
+
+	badBinary := strings.Replace(base, "binary: podman", "binary: nerdctl", 1)
+	cfg, _ = DecodeYAMLStrict([]byte(badBinary))
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "docker or podman") {
+		t.Fatalf("unsupported engine accepted: %v", err)
+	}
+
+	badTarget := strings.Replace(base, "mount_target: /work", "mount_target: ../escape", 1)
+	cfg, _ = DecodeYAMLStrict([]byte(badTarget))
+	if err := Validate(cfg); err == nil {
+		t.Fatalf("escaping mount target accepted")
+	}
+
+	// A profile may select the container runner explicitly.
+	withProfile := strings.Replace(valid, "run:", "", 1) // no-op guard
+	_ = withProfile
+	profileCfg, err := DecodeYAMLStrict([]byte(`
+version: 1
+node:
+  operator: local
+runner:
+  type: shell
+  timeout: 30m
+  container:
+    binary: docker
+    image: alpine:3.20@sha256:abcd
+run:
+  profiles:
+    in-container:
+      runner: container
+      command: ["/bin/sh", "-c"]
+      mode: isolated_worktree
+`))
+	if err != nil {
+		t.Fatalf("profile decode: %v", err)
+	}
+	if err := Validate(profileCfg); err != nil {
+		t.Fatalf("container profile rejected: %v", err)
+	}
+	if p := profileCfg.Run.Profiles["in-container"]; p.Runner != "container" {
+		t.Fatalf("profile runner = %q", p.Runner)
+	}
+}
