@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -33,13 +34,32 @@ type Invoker struct {
 	client  *http.Client
 }
 
-// New returns an Invoker for the validated https base URL.
+// New returns an Invoker for the validated base URL. Remote upstreams must
+// use https; plain http is accepted exclusively for loopback hosts so local
+// engines (vLLM, Ollama) and conformance tests work without TLS ceremony.
 func New(baseURL string) (*Invoker, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
-	if !strings.HasPrefix(baseURL, "https://") {
-		return nil, fmt.Errorf("openaicompat: base url must use https")
+	u, err := url.Parse(baseURL)
+	if err != nil || u.Host == "" {
+		return nil, fmt.Errorf("openaicompat: invalid base url")
+	}
+	switch {
+	case u.Scheme == "https":
+	case u.Scheme == "http" && isLoopbackHost(u):
+	default:
+		return nil, fmt.Errorf("openaicompat: remote base url must use https")
 	}
 	return &Invoker{baseURL: baseURL, client: &http.Client{}}, nil
+}
+
+// isLoopbackHost reports whether the URL host targets the local machine.
+func isLoopbackHost(u *url.URL) bool {
+	switch u.Hostname() {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
 }
 
 func (i *Invoker) postChatCompletions(ctx context.Context, credential []byte, body []byte) ([]byte, httpMeta, error) {
@@ -66,6 +86,10 @@ func (i *Invoker) postChatCompletions(ctx context.Context, credential []byte, bo
 			message: "upstream response exceeds size bound"}
 	}
 	meta.contentType = resp.Header.Get("Content-Type")
+	// Centralized status classification: callers parse bodies only for 2xx.
+	if meta.status < 200 || meta.status > 299 {
+		return nil, meta, classifyStatus(meta.status, meta.contentType)
+	}
 	return payload, meta, nil
 }
 

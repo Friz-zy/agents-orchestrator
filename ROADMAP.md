@@ -145,6 +145,13 @@ ports, strict config contract (no credential fields possible), normalized
 error/usage taxonomy with invariants, trust-model summary. Stages 5.1+
 follow as separately gated phases.
 
+**Stage status update (2026-08-24):** Phase 5.1 delivered — provider
+registry (credential lifecycle states, audited registration,
+vault-backed dispatch resolution), stdlib-only OpenAI-compatible adapter
+(invoke/stream/discover, sanitized taxonomy classification), and the
+`agents proxy providers` administrative surface. OIDC/device flows stay
+deferred.
+
 **Build-vs-adopt decision (2026-08-24,
 [ADR-018](docs/adr/018-proxy-build-vs-adopt.md)):** evaluated litellm (MIT),
 new-api (AGPL-3.0), one-api (MIT), portkey/gateway (MIT), glide (Apache-2.0)

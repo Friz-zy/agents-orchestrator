@@ -152,6 +152,11 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
 - Эпик продолжается стадиями 5.1–5.5 как отдельные фазы: 5.1 provider
   registry+credentials, 5.2 client API+keys, 5.3 routing/accounting,
   5.4 records/metrics, 5.5 MCP gateway.
+- **14. Proxy Stage 5.1 — выполнен**: ветка stage51-openaicompat-wip слита;
+  openaicompat адаптер (invoke/SSE/models, sanitized классификация, size
+  bounds) + provider registry (статусы креденшелов configured/unresolvable/
+  disabled, аудит регистрации без секретов, dispatch-resolve через vault);
+  CLI `agents proxy providers`; e2e с no-secret-leak проверками.
 - **13. Build-vs-adopt ресерч прокси — выполнен (ADR-018)**: проверены
   лицензии/языки/популярность litellm, new-api, one-api, portkey gateway,
   glide по GitHub API и LICENSE-файлам; решение — продолжать staged build

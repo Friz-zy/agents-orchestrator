@@ -158,6 +158,22 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## Provider Proxy Stage 5.1 — Registry And OpenAI-Compatible Adapter
+
+- **`internal/adapters/openaicompat`**: stdlib-only adapter implementing
+  invocation, SSE streaming and /models discovery against OpenAI-compatible
+  upstreams; responses are size-bounded and untrusted — failures classify
+  into the stable error taxonomy with sanitized messages (upstream bodies
+  never reach errors or logs; credential values proven absent by tests).
+- **Provider registry** (application): seeds from validated config, audits
+  `proxy.provider_registered` per connection, reports credential lifecycle
+  states (configured | unresolvable | disabled — disabled skips vault probes)
+  without exposing values; duplicate registration fails closed; dispatch-time
+  resolution via the vault-backed resolver.
+- **CLI**: `agents proxy providers`; node-level registration events visible
+  in `agents audit read` without --project (flag now optional).
+- OIDC/device login flows remain deferred per ROADMAP Phase 5.1 wording.
+
 ## Provider Proxy: Build Vs Adopt Research (ADR-018)
 
 - Verified licenses/languages/popularity of litellm, new-api, one-api,

@@ -146,6 +146,28 @@ func validateContainer(c ContainerConfig, required bool) error {
 	return nil
 }
 
+// isLoopbackHTTPBase accepts plain-http base URLs only when the host is the
+// local machine, matching the openaicompat adapter rule without importing it
+// into the config layer.
+func isLoopbackHTTPBase(raw string) bool {
+	if !strings.HasPrefix(raw, "http://") {
+		return false
+	}
+	host := strings.TrimPrefix(raw, "http://")
+	if i := strings.IndexAny(host, "/"); i >= 0 {
+		host = host[:i]
+	}
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	switch strings.Trim(host, "[]") {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	default:
+		return false
+	}
+}
+
 // validImageToken mirrors the adapter's image reference charset at config
 // validation time so misconfiguration fails before bootstrap.
 func validImageToken(image string) bool {
@@ -221,8 +243,11 @@ func validateProxy(p ProxyConfig) error {
 			return fmt.Errorf("provider_proxy: duplicate provider %q", provider.Name)
 		}
 		names[provider.Name] = true
-		if !strings.HasPrefix(provider.BaseURL, "https://") {
-			return fmt.Errorf("provider_proxy: provider %q base_url must use https", provider.Name)
+		// Remote upstreams must be https; loopback http is allowed for local
+		// engines such as vLLM/Ollama and mirrors the adapter rule.
+		if !strings.HasPrefix(provider.BaseURL, "https://") &&
+			!isLoopbackHTTPBase(provider.BaseURL) {
+			return fmt.Errorf("provider_proxy: provider %q base_url must use https (or http on a loopback host)", provider.Name)
 		}
 		if strings.TrimSpace(provider.CredentialRef.Scope) == "" || strings.TrimSpace(provider.CredentialRef.ID) == "" {
 			return fmt.Errorf("provider_proxy: provider %q credential_ref must point at a vault secret", provider.Name)

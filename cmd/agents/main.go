@@ -39,7 +39,9 @@ Usage:
  	agents vault put|rotate           store/rotate a project secret (value on stdin)
  	agents vault list                 list a project's secret references
  	agents run                        fast-run: resolve cwd to a project and launch (plans/006)
-   agents audit read                 read a project's audit trail
+ 	agents proxy providers            provider registry credential states (no secrets)
+   agents audit read                 read the audit trail (--project PID scopes it;
+	                                   omit for the node-wide ledger)
   agents serve                      start the HTTP API server (Phase 4)
 
 Flags:
@@ -84,6 +86,8 @@ func main() {
 		runArtifact(rest, dataDir)
 	case "run":
 		runRun(rest, dataDir)
+	case "proxy":
+		runProxy(rest, dataDir)
 	case "vault":
 		runVault(rest, dataDir)
 	case "serve":

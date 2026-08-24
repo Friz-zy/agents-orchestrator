@@ -132,3 +132,21 @@ func TestValidateProxyUsageRecord(t *testing.T) {
 		t.Fatalf("terminal error formatting wrong: %s", te.Error())
 	}
 }
+
+func TestProxyConfigLoopbackHTTPAllowed(t *testing.T) {
+	loopback := strings.Replace(validProxyYAML(),
+		"https://api.upstream.example/v1", "http://127.0.0.1:8000/v1", 1)
+	cfg, err := DecodeYAMLStrict([]byte(loopback))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("loopback http upstream rejected: %v", err)
+	}
+	// External plain http stays forbidden.
+	external := strings.Replace(validProxyYAML(), "https://", "http://", 1)
+	cfg, _ = DecodeYAMLStrict([]byte(external))
+	if err := Validate(cfg); err == nil || !strings.Contains(err.Error(), "must use https") {
+		t.Fatalf("external http accepted: %v", err)
+	}
+}

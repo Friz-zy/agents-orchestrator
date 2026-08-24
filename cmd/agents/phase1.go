@@ -453,7 +453,9 @@ func runAuditRead(args []string, dataDir string) {
 	p1 := openPhase1(dataDir)
 	defer p1.Store.Close()
 
-	project := fs.must("project")
+	// --project scopes the trail; omitting it reads the node-wide ledger,
+	// which includes node-level events such as proxy provider registration.
+	project := mustFlagOrEmpty(fs, "project")
 	events, err := p1.ReadAudit.Execute(context.Background(), application.ReadAuditInput{
 		ProjectID: domain.ID(project),
 	})
@@ -461,7 +463,11 @@ func runAuditRead(args []string, dataDir string) {
 		fatal("%v", err)
 	}
 	if len(events) == 0 {
-		fmt.Printf("(no audit events for project %s)\n", project)
+		if project == "" {
+			fmt.Println("(no audit events)")
+		} else {
+			fmt.Printf("(no audit events for project %s)\n", project)
+		}
 		return
 	}
 	for _, e := range events {
