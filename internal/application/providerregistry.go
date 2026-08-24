@@ -1,0 +1,179 @@
+package application
+
+import (
+	"context"
+	"fmt"
+	"strings"
+
+	"github.com/rzv/agents-orchestrator/internal/domain"
+	"github.com/rzv/agents-orchestrator/internal/ports"
+)
+
+// Credential states surfaced by the registry. Values are never included —
+// only lifecycle facts (ROADMAP Phase 5.1: "credential status ... without
+// exposing secret values").
+const (
+	CredentialStateConfigured   = "configured"
+	CredentialStateUnresolvable = "unresolvable"
+	CredentialStateDisabled     = "disabled"
+)
+
+// VaultCredentialResolver adapts the existing AES-256-GCM vault to the
+// provider-proxy credential port: material is resolved immediately before
+// dispatch and never cached here.
+type VaultCredentialResolver struct{ vault ports.SecretVault }
+
+func NewVaultCredentialResolver(vault ports.SecretVault) *VaultCredentialResolver {
+	return &VaultCredentialResolver{vault: vault}
+}
+
+func (r *VaultCredentialResolver) ResolveProviderCredential(ctx context.Context, ref domain.SecretRef) ([]byte, error) {
+	return r.vault.Resolve(ctx, ref)
+}
+
+// ConfiguredProvider is one validated upstream connection handed to the
+// registry at bootstrap (from the strict provider_proxy config block).
+type ConfiguredProvider struct {
+	Name           string
+	BaseURL        string
+	ModelAllowlist []string
+	Enabled        bool
+	CredentialRef  domain.SecretRef
+	Invoker        ports.ProviderInvoker
+	Streamer       ports.StreamingProviderInvoker
+}
+
+type providerEntry struct {
+	spec ConfiguredProvider
+}
+
+// ProviderStatus reports connection and credential lifecycle facts.
+type ProviderStatus struct {
+	Name            string
+	BaseURL         string
+	Models          []string
+	Enabled         bool
+	CredentialState string
+}
+
+// ProxyRegistry is the Stage-5.1 provider registry: it owns configured
+// connections, resolves their credentials through the vault-backed resolver,
+// records registration in the audit ledger, and answers status queries.
+// Routing/failover (5.3) and the client-facing API (5.2) build on it.
+//
+// The registry is seeded once at bootstrap and treated as immutable after
+// Start; configuration changes require a restart by design so that every
+// launch's effective routing surface is auditable as a unit.
+type ProxyRegistry struct {
+	store     ports.Store
+	ids       ports.IDGenerator
+	clock     ports.Clock
+	creds     ports.ProviderCredentialResolver
+	providers map[string]providerEntry
+	order     []string
+}
+
+func NewProxyRegistry(store ports.Store, ids ports.IDGenerator, clock ports.Clock, creds ports.ProviderCredentialResolver) *ProxyRegistry {
+	return &ProxyRegistry{store: store, ids: ids, clock: clock, creds: creds, providers: map[string]providerEntry{}}
+}
+
+// SeedFromConfig registers every configured provider, writing one audited
+// event per connection plus a summary. Detail fields carry metadata only.
+func (r *ProxyRegistry) SeedFromConfig(ctx context.Context, providers []ConfiguredProvider) error {
+	for _, p := range providers {
+		name := strings.TrimSpace(p.Name)
+		if name == "" || p.Invoker == nil || p.Streamer == nil {
+			return fmt.Errorf("proxy registry: invalid provider entry %q", name)
+		}
+		if _, dup := r.providers[name]; dup {
+			return fmt.Errorf("proxy registry: duplicate provider %q", name)
+		}
+		r.providers[name] = providerEntry{spec: p}
+		r.order = append(r.order, name)
+		raw, err := r.ids.New()
+		if err != nil {
+			return err
+		}
+		modelsCount := len(p.ModelAllowlist)
+		if err := r.store.Atomic(ctx, func(tx ports.Tx) error {
+			_, err := tx.AppendAudit(ctx, domain.AuditEvent{
+				ID:        domain.ID("audit_" + string(raw)),
+				Actor:     "bootstrap",
+				Action:    "proxy.provider_registered",
+				Detail:    fmt.Sprintf("provider %q base=%q models_allowlisted=%d enabled=%t", name, p.BaseURL, modelsCount, p.Enabled),
+				CreatedAt: r.clock.Now(),
+			})
+			return err
+		}); err != nil {
+			return fmt.Errorf("proxy registry: audit %q: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// Status reports every provider with its credential lifecycle state. A
+// disabled provider is reported disabled without touching the vault;
+// resolution failures degrade to unresolvable and never leak error bodies.
+func (r *ProxyRegistry) Status(ctx context.Context) ([]ProviderStatus, error) {
+	out := make([]ProviderStatus, 0, len(r.order))
+	for _, name := range r.order {
+		entry := r.providers[name]
+		state := CredentialStateConfigured
+		if !entry.spec.Enabled {
+			state = CredentialStateDisabled
+		} else if _, err := r.creds.ResolveProviderCredential(ctx, entry.spec.CredentialRef); err != nil {
+			state = CredentialStateUnresolvable
+		}
+		out = append(out, ProviderStatus{
+			Name:            name,
+			BaseURL:         entry.spec.BaseURL,
+			Models:          append([]string(nil), entry.spec.ModelAllowlist...),
+			Enabled:         entry.spec.Enabled,
+			CredentialState: state,
+		})
+	}
+	return out, nil
+}
+
+// InvokerFor returns the non-streaming invoker for a configured provider.
+func (r *ProxyRegistry) InvokerFor(provider string) (ports.ProviderInvoker, error) {
+	entry, ok := r.providers[provider]
+	if !ok {
+		return nil, fmt.Errorf("proxy registry: unknown provider %q", provider)
+	}
+	return entry.spec.Invoker, nil
+}
+
+// StreamerFor returns the streaming invoker for a configured provider.
+func (r *ProxyRegistry) StreamerFor(provider string) (ports.StreamingProviderInvoker, error) {
+	entry, ok := r.providers[provider]
+	if !ok {
+		return nil, fmt.Errorf("proxy registry: unknown provider %q", provider)
+	}
+	return entry.spec.Streamer, nil
+}
+
+// CredentialFor resolves dispatch-ready material for one provider at the last
+// responsible moment.
+func (r *ProxyRegistry) CredentialFor(ctx context.Context, provider string) ([]byte, domain.SecretRef, error) {
+	entry, ok := r.providers[provider]
+	if !ok {
+		return nil, domain.SecretRef{}, fmt.Errorf("proxy registry: unknown provider %q", provider)
+	}
+	material, err := r.creds.ResolveProviderCredential(ctx, entry.spec.CredentialRef)
+	if err != nil {
+		return nil, domain.SecretRef{}, fmt.Errorf("proxy registry: credential unavailable")
+	}
+	return material, entry.spec.CredentialRef, nil
+}
+
+// Allowlist returns the configured model allowlist for a provider. An empty
+// list means "no operator restriction"; it is policy/UX only and does not
+// guarantee upstream availability (Phase 5.1 wording).
+func (r *ProxyRegistry) Allowlist(provider string) []string {
+	entry, ok := r.providers[provider]
+	if !ok {
+		return nil
+	}
+	return append([]string(nil), entry.spec.ModelAllowlist...)
+}
