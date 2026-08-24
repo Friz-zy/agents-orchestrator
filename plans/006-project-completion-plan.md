@@ -120,8 +120,13 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   (миграция v5), current_worktree с symlink-safe ValidateDir и без
   провижининга/очистки, CLI `session start --mode current|isolated`, тесты
   engine + e2e.
-- **4b. Команда `agents run`** — discovery/dynamic projects/profiles/
-  HistoryBundle: следующий шаг (см. Фазу 5 ниже для agentapi).
+- **4b/5. Команда `agents run` — выполнено**: discovery (longest-prefix,
+  tie-break по id), dynamic projects через RegisterProject с аудитом,
+  авто-создание задачи (triage→ready→running), конфиг-профили `run.profiles`
+  (strict decode + schema regen), запуск только через StartSession; аудит
+  `run.resolved`. Явные границы: continuation/HistoryBundle, интерактивный
+  выбор профиля по умолчанию и per-profile runners НЕ реализованы (см.
+  ROADMAP).
 
 ### Фаза 5 — CLI Agent Adapter через coder/agentapi
 

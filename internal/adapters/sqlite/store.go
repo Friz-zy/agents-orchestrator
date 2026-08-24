@@ -114,6 +114,11 @@ func (s *Store) GetProject(ctx context.Context, id domain.ID) (domain.Project, e
 	return getProjectRow(ctx, s.db, id)
 }
 
+// ListProjects returns all registered projects ordered by id.
+func (s *Store) ListProjects(ctx context.Context) ([]domain.Project, error) {
+	return listProjectRows(ctx, s.db)
+}
+
 // GetTask loads a task by id.
 func (s *Store) GetTask(ctx context.Context, id domain.ID) (domain.Task, error) {
 	return getTaskRow(ctx, s.db, id)
@@ -157,6 +162,9 @@ func (s *Store) ListActiveSessions(ctx context.Context) ([]domain.Session, error
 // tx-scoped reads delegate to the same row helpers over the tx handle.
 func (t *txn) GetProject(ctx context.Context, id domain.ID) (domain.Project, error) {
 	return getProjectRow(ctx, t.db, id)
+}
+func (t *txn) ListProjects(ctx context.Context) ([]domain.Project, error) {
+	return listProjectRows(ctx, t.db)
 }
 func (t *txn) GetTask(ctx context.Context, id domain.ID) (domain.Task, error) {
 	return getTaskRow(ctx, t.db, id)
@@ -406,6 +414,28 @@ FROM projects WHERE id = ?`, string(id)).
 	p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
 	p.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
 	return p, nil
+}
+
+func listProjectRows(ctx context.Context, q queryer) ([]domain.Project, error) {
+	rows, err := q.QueryContext(ctx, `
+SELECT id, name, description, created_by, created_at, updated_at, version
+FROM projects ORDER BY id ASC`)
+	if err != nil {
+		return nil, mapQueryErr(err, "projects")
+	}
+	defer rows.Close()
+	out := []domain.Project{}
+	for rows.Next() {
+		var p domain.Project
+		var createdAt, updatedAt string
+		if err := rows.Scan(&p.ID, &p.Name, &p.Description, &p.CreatedBy, &createdAt, &updatedAt, &p.Version); err != nil {
+			return nil, mapQueryErr(err, "project")
+		}
+		p.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+		p.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updatedAt)
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 func getTaskRow(ctx context.Context, q queryer, id domain.ID) (domain.Task, error) {

@@ -317,10 +317,54 @@ Secrets are stored encrypted at rest (AES-256-GCM) in `state/vault.json`. The
 vault uses keyed HMAC fingerprints for pre-persistence validation — it never
 decrypts secrets during validation, only at spawn time after authorization.
 
-Secret management is currently internal (no dedicated CLI command for `Put`).
-Secrets are registered programmatically through the vault port at
-`internal/adapters/vault/vault.go`. A future CLI command for secret management
-is planned (see ROADMAP).
+```bash
+# Store a secret for a project (the value is read from stdin; it is never
+# echoed back, logged, or audited):
+printf '%s' "$MY_TOKEN" | agents vault put --data-dir ./data \
+  --project proj_xxx --id api-key
+
+# List a project's secret references (scope + id only):
+agents vault list --data-dir ./data --project proj_xxx
+
+# Replace the value of an existing secret (fails if the reference is unknown):
+printf '%s' "$NEW_TOKEN" | agents vault rotate --data-dir ./data \
+  --project proj_xxx --id api-key
+```
+
+Management events `secret.stored` / `secret.rotated` are recorded in the audit
+trail with reference metadata only. Secret values are injected into sessions
+with `--secret NAME=proj_xxx:api-key` at `session start`.
+
+## Fast Run (`agents run`)
+
+Fast run resolves your current directory to a project and launches a session
+through one configured execution profile — without losing any of the task,
+approval, redaction, or audit guarantees:
+
+```bash
+# From inside a registered repository (or any directory beneath one):
+agents run --data-dir ./data "fix the failing test"
+
+# With an explicit profile or execution mode:
+agents run --data-dir ./data --profile sh-current --mode current "run checks"
+```
+
+Behavior:
+- Discovery picks the project whose canonical git resource contains the current
+  path (longest match wins); with no match, a **dynamic project** rooted at the
+  containing git repository is created and audited. Outside a git repository
+  the command fails with guidance instead of guessing.
+- When `--task` is absent, a durable task is auto-created from the request and
+  transitioned to running.
+- Profiles come from config (`run.profiles`, `run.default_profile`). A profile
+  pins the argv template, runner, optional execution mode, and interactive
+  flag. Unknown or missing profiles fail closed.
+- The request text becomes the task title/description — it is metadata, never
+  an executed command. Execution always goes through the same StartSession
+  policy/snapshot/audit path as explicit sessions.
+
+Not yet implemented (see ROADMAP): continuation with imported history
+(`--continue`), per-profile runners, provider/model references.
 
 ## Restart Reconciliation
 

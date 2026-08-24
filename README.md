@@ -17,6 +17,11 @@ manage cancel/retry/approval gates, and get a full durable audit trail.
   approval gates that block execution before spawn.
 - **`agents artifact list`** — bounded, symlink-safe artifact collection with
   redacted previews.
+- **`agents vault put/list/rotate`** — audited project-scoped secret management
+  (stdin-only values; never echoed, logged, or stored in plaintext).
+- **`agents run`** — fast-run entry point: resolves the current directory to a
+  project (dynamic projects included), auto-creates the task, and launches a
+  session through configured profiles.
 - **`agents audit read`** — append-only, hash-chained audit ledger.
 - **`agents serve`** — HTTP REST API (loopback) with SSE log streaming.
 

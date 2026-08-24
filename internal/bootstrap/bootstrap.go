@@ -20,6 +20,7 @@ import (
 	"github.com/rzv/agents-orchestrator/internal/adapters/sqlite"
 	"github.com/rzv/agents-orchestrator/internal/adapters/tmux"
 	"github.com/rzv/agents-orchestrator/internal/adapters/vault"
+	"github.com/rzv/agents-orchestrator/internal/adapters/workspace"
 	"github.com/rzv/agents-orchestrator/internal/adapters/worktree"
 	"github.com/rzv/agents-orchestrator/internal/application"
 	"github.com/rzv/agents-orchestrator/internal/config/v1"
@@ -87,6 +88,7 @@ type Phase1 struct {
 	ListArtifacts   *application.ListArtifacts
 	AttachSession   *application.AttachSession
 	Secrets         *application.SecretManager
+	Run             *application.FastRun
 }
 
 // Open ensures the data directory exists, opens the SQLite store (running
@@ -194,6 +196,8 @@ func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
 		AttachSession:   application.NewAttachSession(store, attacher),
 		Secrets:         application.NewSecretManager(store, keyVault, ids, clock),
 	}
+	p.Run = application.NewFastRun(store, ids, clock, canon, workspace.New(),
+		p.RegisterProject, p.CreateTask, p.TransitionTask)
 	return p, nil
 }
 

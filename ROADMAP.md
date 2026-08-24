@@ -9,8 +9,15 @@ Planned but unimplemented features. These are explicit deferrals from plan 005
 
 Add a Codex-style fast entry point that makes the current directory the natural
 starting context while preserving project/session/audit/security boundaries.
-This feature is **not implemented**; current users must explicitly register a
-project, create/transition a task, and start a session.
+
+**Implemented (2026-08-24, plans/006 Фаза 5):** `agents run <request>` with
+current-path discovery, longest-prefix resource matching, dynamic projects,
+auto task creation, config-defined execution profiles (`run.profiles`), and
+both execution modes through ADR-011. See docs/USER_GUIDE.md §Fast Run.
+
+**Still planned below:** continuation with imported redacted history
+(`--continue`), interactive-by-default profile selection, per-profile runners,
+and provider/model references.
 
 #### Product behavior to implement
 

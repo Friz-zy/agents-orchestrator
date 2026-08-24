@@ -33,6 +33,50 @@ func Validate(cfg Config) error {
 	if err := validateRunner(cfg.Runner); err != nil {
 		return fmt.Errorf("runner: %w", err)
 	}
+	if err := validateRun(cfg.Run); err != nil {
+		return fmt.Errorf("run: %w", err)
+	}
+	return nil
+}
+
+func validateRun(r RunConfig) error {
+	if len(r.Profiles) == 0 {
+		if strings.TrimSpace(r.DefaultProfile) != "" {
+			return fmt.Errorf("default_profile %q set without profiles", r.DefaultProfile)
+		}
+		return nil
+	}
+	for name, profile := range r.Profiles {
+		if strings.TrimSpace(name) == "" {
+			return fmt.Errorf("profile name must not be empty")
+		}
+		switch profile.Runner {
+		case "shell", "tmux":
+		default:
+			return fmt.Errorf("profile %q: runner %q is not supported; only shell and tmux", name, profile.Runner)
+		}
+		if len(profile.Command) == 0 {
+			return fmt.Errorf("profile %q: command argv is required", name)
+		}
+		for _, arg := range profile.Command {
+			if strings.TrimSpace(arg) == "" || strings.ContainsRune(arg, '\x00') {
+				return fmt.Errorf("profile %q: command contains an empty or NUL-bearing argument", name)
+			}
+		}
+		if profile.Interactive && profile.Runner != "tmux" {
+			return fmt.Errorf("profile %q: interactive requires the tmux runner", name)
+		}
+		switch profile.Mode {
+		case "", "current_worktree", "isolated_worktree":
+		default:
+			return fmt.Errorf("profile %q: mode %q is not supported; use current_worktree or isolated_worktree", name, profile.Mode)
+		}
+	}
+	if strings.TrimSpace(r.DefaultProfile) != "" {
+		if _, ok := r.Profiles[r.DefaultProfile]; !ok {
+			return fmt.Errorf("default_profile %q does not reference a defined profile", r.DefaultProfile)
+		}
+	}
 	return nil
 }
 

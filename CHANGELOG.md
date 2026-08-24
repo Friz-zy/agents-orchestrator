@@ -117,6 +117,24 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Fast Run CLI (`agents run`)
+
+- **Working-directory discovery**: resolves the current directory to a
+  registered project via longest canonical git-resource prefix (ties break on
+  the lowest project id); no match inside a git repository creates an audited
+  **dynamic project**; outside git, fails with actionable guidance.
+- **Auto task creation**: when `--task` is absent, a durable task is created
+  from the request and transitioned triage → ready → running.
+- **Execution profiles**: strict config block (`run.profiles`,
+  `run.default_profile`) pinning argv template, runner, optional ADR-011 mode,
+  and interactive flag; missing/unknown/mismatched profiles fail closed. The
+  request is appended as the final argv element — metadata, never a shell
+  string.
+- **`run.resolved` audit event** records project/task/profile/kind per launch;
+  execution still crosses the single StartSession policy/snapshot/audit path.
+- Deferred with rationale: continuation (`--continue`) and HistoryBundle,
+  interactive-by-default selection, per-profile runners.
+
 ## Execution Modes (ADR-011)
 
 - **`current_worktree` execution mode**: sessions can run inside the canonical

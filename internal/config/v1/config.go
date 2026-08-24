@@ -27,6 +27,7 @@ type Config struct {
 	Node    NodeConfig   `yaml:"node" json:"node"`
 	Runner  RunnerConfig `yaml:"runner" json:"runner"`
 	Policy  PolicyConfig `yaml:"policy,omitempty" json:"policy,omitempty"`
+	Run     RunConfig    `yaml:"run,omitempty" json:"run,omitempty"`
 }
 
 // NodeConfig holds single-node execution control plane settings.
@@ -50,6 +51,30 @@ type RunnerConfig struct {
 type PolicyConfig struct {
 	// ApprovalRequired creates a durable single-user approval gate before spawn.
 	ApprovalRequired bool `yaml:"approval_required,omitempty" json:"approval_required,omitempty"`
+}
+
+// RunProfile describes one named execution profile for `agents run`
+// (ADR-011 §Run profiles). Command is an argv template: the user request is
+// appended as the final argument. No secret values are permitted here; secret
+// access stays bound to SecretRefs at session start.
+type RunProfile struct {
+	// Runner selects the adapter for this profile: shell or tmux.
+	Runner string `yaml:"runner" json:"runner" schemaEnum:"shell,tmux"`
+	// Command is the argv template to execute. Every element must be
+	// non-empty and free of NUL bytes.
+	Command []string `yaml:"command" json:"command"`
+	// Interactive marks tmux profiles that stay attachable after launch.
+	Interactive bool `yaml:"interactive,omitempty" json:"interactive,omitempty"`
+	// Mode pins the execution mode (ADR-011): current_worktree or
+	// isolated_worktree. Empty defers to the launch-time default.
+	Mode string `yaml:"mode,omitempty" json:"mode,omitempty" schemaEnum:",current_worktree,isolated_worktree"`
+}
+
+// RunConfig groups fast-run settings. Profiles are optional; when absent,
+// `agents run` fails with a clear configuration error instead of guessing.
+type RunConfig struct {
+	DefaultProfile string                `yaml:"default_profile,omitempty" json:"default_profile,omitempty"`
+	Profiles       map[string]RunProfile `yaml:"profiles,omitempty" json:"profiles,omitempty"`
 }
 
 // Default returns a valid v1 Config suitable as the generated example.

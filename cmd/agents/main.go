@@ -38,6 +38,7 @@ Usage:
  	agents artifact list              list collected redacted artifact metadata
  	agents vault put|rotate           store/rotate a project secret (value on stdin)
  	agents vault list                 list a project's secret references
+ 	agents run                        fast-run: resolve cwd to a project and launch (plans/006)
    agents audit read                 read a project's audit trail
   agents serve                      start the HTTP API server (Phase 4)
 
@@ -81,6 +82,8 @@ func main() {
 		runApproval(rest, dataDir)
 	case "artifact":
 		runArtifact(rest, dataDir)
+	case "run":
+		runRun(rest, dataDir)
 	case "vault":
 		runVault(rest, dataDir)
 	case "serve":

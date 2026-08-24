@@ -77,6 +77,7 @@ var (
 // transactionally on Tx. Reads return ErrNotFound when the entity is absent.
 type Reader interface {
 	GetProject(ctx context.Context, id domain.ID) (domain.Project, error)
+	ListProjects(ctx context.Context) ([]domain.Project, error)
 	GetTask(ctx context.Context, id domain.ID) (domain.Task, error)
 	GetSession(ctx context.Context, id domain.ID) (domain.Session, error)
 	GetResource(ctx context.Context, id domain.ID) (domain.Resource, error)
@@ -222,6 +223,16 @@ type SecretVault interface {
 // reconciliation so a completed pane is not misclassified as a failed runner.
 type RunnerCompletion interface {
 	Completed(runtime domain.SessionRuntime) (RunResult, bool)
+}
+
+// WorkspaceInspector answers read-only questions about the operator's working
+// directory for fast-run discovery (plans/006 Фаза 5). Implementations must
+// treat repository-controlled output as untrusted and return only canonical
+// absolute paths.
+type WorkspaceInspector interface {
+	// GitToplevel returns the canonical absolute root of the git repository
+	// containing dir, or an error when dir is not inside a git work tree.
+	GitToplevel(ctx context.Context, dir string) (string, error)
 }
 
 // WorktreeProvisioner provisions an isolated git worktree (ADR-006, ADR-008).

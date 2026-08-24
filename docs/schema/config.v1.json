@@ -28,6 +28,19 @@
       },
       "type": "object"
     },
+    "run": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "default_profile": {
+          "type": "string"
+        },
+        "profiles": {
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "runner": {
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
