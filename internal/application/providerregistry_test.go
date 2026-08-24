@@ -22,7 +22,10 @@ type fakeVaultWithKeys struct {
 	values map[domain.SecretRef][]byte
 }
 
-func (v *fakeVaultWithKeys) Put(context.Context, domain.SecretRef, []byte) error { return nil }
+func (v *fakeVaultWithKeys) Put(_ context.Context, ref domain.SecretRef, value []byte) error {
+	v.values[ref] = append([]byte(nil), value...)
+	return nil
+}
 func (v *fakeVaultWithKeys) List(context.Context) ([]domain.SecretRef, error) {
 	return nil, nil
 }

@@ -230,10 +230,32 @@ func validateAgentProfile(name string, p RunProfile) error {
 }
 
 func validateProxy(p ProxyConfig) error {
-	if !p.Enabled {
-		// Partial proxy configuration without enablement is inert; still
-		// validate shape so typos surface even before rollout.
+	// OAuth profiles are declared before providers reference them.
+	profileNames := map[string]bool{}
+	for _, prof := range p.OAuthProfiles {
+		name := strings.TrimSpace(prof.Name)
+		if name == "" {
+			return fmt.Errorf("oauth_profiles: name must not be empty")
+		}
+		if profileNames[name] {
+			return fmt.Errorf("oauth_profiles: duplicate profile %q", name)
+		}
+		profileNames[name] = true
+		switch prof.Grant {
+		case "device", "code_local_callback":
+		default:
+			return fmt.Errorf("oauth_profiles: profile %q: grant %q is not supported", name, prof.Grant)
+		}
+		for _, u := range []string{prof.AuthURL, prof.TokenURL} {
+			if !strings.HasPrefix(u, "https://") && !isLoopbackHTTPBase(u) {
+				return fmt.Errorf("oauth_profiles: profile %q: urls must use https (or loopback http)", name)
+			}
+		}
+		if strings.TrimSpace(prof.ClientID) == "" {
+			return fmt.Errorf("oauth_profiles: profile %q: client_id is required", name)
+		}
 	}
+
 	names := map[string]bool{}
 	for _, provider := range p.Providers {
 		if strings.TrimSpace(provider.Name) == "" {
@@ -243,14 +265,32 @@ func validateProxy(p ProxyConfig) error {
 			return fmt.Errorf("provider_proxy: duplicate provider %q", provider.Name)
 		}
 		names[provider.Name] = true
-		// Remote upstreams must be https; loopback http is allowed for local
-		// engines such as vLLM/Ollama and mirrors the adapter rule.
-		if !strings.HasPrefix(provider.BaseURL, "https://") &&
-			!isLoopbackHTTPBase(provider.BaseURL) {
+
+		// Kind templates fill an omitted base_url; any number of instances
+		// per kind is allowed because every entry carries its own credential.
+		effectiveURL, urlErr := EffectiveBaseURL(provider.Kind, provider.BaseURL)
+		if urlErr != nil {
+			return fmt.Errorf("provider_proxy: provider %q: %w", provider.Name, urlErr)
+		}
+		schemeOK := strings.HasPrefix(effectiveURL, "https://") || isLoopbackHTTPBase(effectiveURL)
+		if effectiveURL != "" && !schemeOK {
 			return fmt.Errorf("provider_proxy: provider %q base_url must use https (or http on a loopback host)", provider.Name)
 		}
-		if strings.TrimSpace(provider.CredentialRef.Scope) == "" || strings.TrimSpace(provider.CredentialRef.ID) == "" {
-			return fmt.Errorf("provider_proxy: provider %q credential_ref must point at a vault secret", provider.Name)
+		if effectiveURL == "" {
+			return fmt.Errorf("provider_proxy: provider %q requires base_url for its kind", provider.Name)
+		}
+		usingOAuth := strings.TrimSpace(provider.OAuthProfile) != ""
+		hasCredRef := strings.TrimSpace(provider.CredentialRef.Scope) != "" &&
+			strings.TrimSpace(provider.CredentialRef.ID) != ""
+		switch {
+		case usingOAuth && !profileNames[provider.OAuthProfile]:
+			return fmt.Errorf("provider_proxy: provider %q references unknown oauth profile %q",
+				provider.Name, provider.OAuthProfile)
+		case !usingOAuth && !hasCredRef:
+			return fmt.Errorf("provider_proxy: provider %q needs credential_ref or oauth_profile", provider.Name)
+		case hasCredRef && usingOAuth:
+			return fmt.Errorf("provider_proxy: provider %q must use either credential_ref or oauth_profile, not both",
+				provider.Name)
 		}
 		for _, model := range provider.Models {
 			if !domain.ValidReferenceToken(model) {
@@ -258,6 +298,7 @@ func validateProxy(p ProxyConfig) error {
 			}
 		}
 	}
+	// Aliases resolve to configured providers only.
 	for alias, aliasCfg := range p.Aliases {
 		if !domain.ValidReferenceToken(alias) {
 			return fmt.Errorf("provider_proxy: alias %q must be a reference token", alias)
@@ -273,9 +314,6 @@ func validateProxy(p ProxyConfig) error {
 				return fmt.Errorf("provider_proxy: alias %q has invalid model reference %q", alias, cand.Model)
 			}
 		}
-	}
-	if p.MaxRequestBytes < 0 {
-		return fmt.Errorf("provider_proxy: max_request_bytes must not be negative")
 	}
 	if err := validatePricingBlock(p.Pricing); err != nil {
 		return err

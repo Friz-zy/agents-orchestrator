@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/rzv/agents-orchestrator/internal/application"
+	"github.com/rzv/agents-orchestrator/internal/bootstrap"
 )
 
 // runProxy exposes the provider-proxy administrative surface (ROADMAP
@@ -179,4 +181,112 @@ func runProxyMCP(args []string, dataDir string) {
 		fmt.Printf("%s\n  transport: %s\n  enabled:   %t\n  scope:     %q\n  tools:     %v\n",
 			st.Name, st.Transport, st.Enabled, st.ProjectScope, st.AllowedTools)
 	}
+}
+
+// runProxyOAuth drives interactive provider logins (ROADMAP Phase 5.1
+// follow-up): browser/device flows land tokens in the vault namespace
+// "oauth:<profile>"; nothing is echoed or persisted elsewhere.
+//
+// Usage:
+//
+//	agents proxy oauth status
+//	agents proxy oauth login <profile> [--device | --code] [--addr 127.0.0.1:0]
+func runProxyOAuth(args []string, dataDir string) {
+	if len(args) < 1 {
+		fatal("usage: agents proxy oauth status|login <profile>")
+	}
+	switch args[0] {
+	case "status":
+		runProxyOAuthStatus(dataDir)
+		return
+	case "login":
+		if len(args) < 2 {
+			fatal("usage: agents proxy oauth login <profile> [--device|--code]")
+		}
+		runProxyOAuthLogin(args[1], args[2:], dataDir)
+		return
+	default:
+		fatal("unknown proxy oauth subcommand %q; available: status, login", args[0])
+	}
+}
+
+func openOAuthManager(dataDir string) *bootstrap.Phase1 {
+	p1 := openPhase1(dataDir)
+	if p1.OAuthManager == nil {
+		p1.Store.Close()
+		fatal("provider proxy is not enabled; set provider_proxy.enabled in config.yaml")
+	}
+	return p1
+}
+
+func runProxyOAuthStatus(dataDir string) {
+	p1 := openOAuthManager(dataDir)
+	defer p1.Store.Close()
+	statuses := p1.OAuthManager.Status(context.Background())
+	for _, st := range statuses {
+		fmt.Printf("%s\n  grant: %s\n  state: %s\n", st.Profile, st.Grant, st.State)
+	}
+}
+
+func runProxyOAuthLogin(profile string, args []string, dataDir string) {
+	fs := parseFlags(args)
+	mode := "device"
+	if fs.values["code"] == "true" {
+		mode = "code"
+	}
+	if fs.values["device"] == "true" {
+		mode = "device"
+	}
+	p1 := openOAuthManager(dataDir)
+	defer p1.Store.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
+	defer cancel()
+
+	switch mode {
+	case "device":
+		start, err := p1.OAuthManager.BeginDeviceFlow(ctx, profile)
+		if err != nil {
+			fatal("%v", err)
+		}
+		fmt.Printf("Open in browser: %s\nEnter code: %s\nWaiting for approval...\n",
+			start.VerificationURI, start.UserCode)
+		waitAndPrint(ctx, p1, profile, func(wctx context.Context) error {
+			return pollDeviceUntilDone(wctx, p1.OAuthManager, profile, start.DeviceCode, start.Interval)
+		})
+	default:
+		session, err := p1.OAuthManager.BeginCodeCallback(ctx, profile)
+		if err != nil {
+			fatal("%v", err)
+		}
+		fmt.Printf("Open in browser:\n%s\nWaiting for callback...\n", session.AuthorizeURL)
+		waitAndPrint(ctx, p1, profile, session.Wait)
+	}
+}
+
+func waitAndPrint(ctx context.Context, p1 *bootstrap.Phase1, profile string, wait func(context.Context) error) {
+	if werr := wait(ctx); werr != nil {
+		fatal("%v", werr)
+	}
+	fmt.Printf("login complete for %s (tokens stored in vault; audit updated)\n", profile)
+	_ = ctx
+	_ = p1
+}
+
+func pollDeviceUntilDone(ctx context.Context, mgr *application.OAuthManager,
+	profile, deviceCode string, interval int64) error {
+
+	delay := time.Duration(interval) * time.Second
+	deadline := time.Now().Add(12 * time.Minute)
+	for time.Now().Before(deadline) {
+		err := mgr.CompleteDeviceFlow(ctx, profile, deviceCode)
+		if err == nil {
+			return nil
+		}
+		if strings.Contains(err.Error(), "pending") || strings.Contains(err.Error(), "slow_down") {
+			time.Sleep(delay)
+			continue
+		}
+		return err
+	}
+	return fmt.Errorf("oauth %q: device flow timed out", profile)
 }

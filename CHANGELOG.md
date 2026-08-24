@@ -158,6 +158,43 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## Provider Proxy Stage 5.1 Follow-up — OAuth Engine And Any-Provider Model
+
+- **Interactive login flows**: config-driven `oauth_profiles[]` supporting
+  RFC 8628 device authorization AND authorization-code + PKCE with a loopback
+  redirect listener; tokens land exclusively in the vault namespace
+  "oauth:<profile>". Endpoints/client_id come from operator-provided vendor
+  docs — no third-party internal client ids are hardcoded.
+- **Auto-refresh on upstream auth rejection**: providers bound to an
+  oauth_profile refresh once via their profile and retry the same candidate;
+  statuses active/login_required/unknown surface in `agents proxy oauth
+  status` (audit: started/stored/refresh_failed).
+- **Any-provider model support**: `providers[].kind` selects built-in
+  OpenAI-compatible templates (openai, openrouter, groq, together, deepseek,
+  mistral, xai, ollama, vllm) filling default base URLs; ANY number of
+  instances per kind with independent credentials is allowed; live /models
+  discovery per provider at GET /api/v1/proxy/admin/providers/{name}/models.
+- Architecture reference: sst/opencode + KiloCode data-driven provider tables.
+
+## Provider Proxy Stage 5.1 Follow-up + Any-Provider Model (Phase 20)
+
+- **OAuth engine**: config-driven profiles with RFC 8628 device authorization
+  and authorization-code + PKCE against a loopback listener; tokens stored
+  exclusively in the vault namespace "oauth:<profile>"; refresh rotation
+  persisted; statuses active/login_required/unknown; CLI `agents proxy oauth
+  status|login`. Conformance-tested against a fake IdP including pending
+  polls and rotated refresh tokens.
+- **Auto-refresh on 401**: providers bound to an oauth_profile get ONE token
+  refresh + same-candidate retry when the upstream rejects credentials.
+- **Any-provider model support** (architecture reference: sst/opencode +
+  KiloCode data-driven provider tables): `providers[].kind` templates
+  (openai, openrouter, groq, together, deepseek, mistral, xai, ollama, vllm)
+  fill default base URLs; ANY number of instances per kind with independent
+  credentials is allowed; live /models discovery per provider at
+  GET /api/v1/proxy/admin/providers/{name}/models.
+- OAuth-aware credential resolver chains vault API keys with interactive
+  sessions per provider.
+
 ## Provider Proxy — Phase 5.3 Follow-ups Delivered
 
 - **Pricing catalog (OpenRouter)**: stdlib-only fetcher of the public

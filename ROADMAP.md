@@ -158,8 +158,17 @@ format with the interrupted-stream contract, append-only usage accounting
 and client spend budgets. **Follow-ups delivered (2026-08-24):** OpenRouter-sourced pricing catalog
 with atomic budget reservations, provider-side token-window/concurrency
 quotas, circuit breakers with an operator health view
-(/api/v1/proxy/admin/providers), and runbook reset hooks. Deferred:
-cost reconciliation against async provider reports, OIDC/device flows.
+(/api/v1/proxy/admin/providers), and runbook reset hooks. **Phase 5.1 follow-up delivered (2026-08-24): OAuth engine** — device-flow
+and code+PKCE interactive logins with vault-only token storage, auto-refresh
+on upstream auth rejections, and kind-based provider templates enabling any
+number of instances of any OpenAI-compatible vendor (architecture reference:
+sst/opencode + KiloCode provider tables). Phase 5.1 follow-up delivered the same day: OAuth engine (device + code/
+PKCE browser flows, vault-only token storage, auto-refresh on 401) and
+any-provider support via kind templates with N instances each and live
+model discovery. The Provider Proxy epic now includes ALL Phase 5.0–5.5
+stages plus their follow-ups. Remaining deferrals: cost reconciliation
+against async provider reports; dynamic MCP plugin loading stays out of
+scope by threat model.
 
 **Build-vs-adopt decision (2026-08-24,
 [ADR-018](docs/adr/018-proxy-build-vs-adopt.md)):** evaluated litellm (MIT),

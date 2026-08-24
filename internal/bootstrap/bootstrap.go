@@ -16,6 +16,7 @@ import (
 	"github.com/rzv/agents-orchestrator/internal/adapters/datadir"
 	"github.com/rzv/agents-orchestrator/internal/adapters/idgen"
 	"github.com/rzv/agents-orchestrator/internal/adapters/logstore"
+	"github.com/rzv/agents-orchestrator/internal/adapters/oauth"
 	"github.com/rzv/agents-orchestrator/internal/adapters/openaicompat"
 	"github.com/rzv/agents-orchestrator/internal/adapters/pathcanon"
 	"github.com/rzv/agents-orchestrator/internal/adapters/pricing"
@@ -99,6 +100,7 @@ type Phase1 struct {
 	ProxyKeys       *application.ProxyKeyService
 	ProxyGateway    *application.Gateway
 	ProxyMetrics    *application.ProxyMetrics
+	OAuthManager    *application.OAuthManager
 }
 
 // Open ensures the data directory exists, opens the SQLite store (running
@@ -220,6 +222,19 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 	p.Continuation = application.NewContinuation(store, ids, clock,
 		p.ReadLogs, p.ListArtifacts)
 	if cfg.Proxy.Enabled {
+		oauthManager := application.NewOAuthManager(store, ids, clock, keyVault,
+			buildOAuthProfiles(cfg.Proxy.OAuthProfiles), buildOAuthGrants(cfg.Proxy.OAuthProfiles))
+		p.OAuthManager = oauthManager
+		oauthMapping := map[string]string{}
+		for _, pc := range cfg.Proxy.Providers {
+			if strings.TrimSpace(pc.OAuthProfile) != "" {
+				oauthMapping[pc.Name] = strings.TrimSpace(pc.OAuthProfile)
+			}
+		}
+		var proxyCreds ports.ProviderCredentialResolver = application.NewVaultCredentialResolver(keyVault)
+		if len(oauthMapping) > 0 {
+			proxyCreds = application.NewOAuthAwareResolver(proxyCreds, oauthManager, oauthMapping)
+		}
 		mcpRegistry := application.NewMCPServerRegistry(store, ids, clock)
 		for _, mc := range cfg.Proxy.MCPServers {
 			var credential []byte
@@ -240,7 +255,7 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 		if cfg.Proxy.MetricsEnabled {
 			proxyMetrics = application.NewProxyMetrics()
 		}
-		registry, rerr := buildProxyRegistry(ctx, store, ids, clock, keyVault, cfg.Proxy)
+		registry, rerr := buildProxyRegistry(ctx, store, ids, clock, keyVault, cfg.Proxy, proxyCreds)
 		if rerr != nil {
 			return nil, rerr
 		}
@@ -260,6 +275,7 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 		if p.ProxyMetrics != nil {
 			p.ProxyGateway.AttachMetrics(p.ProxyMetrics)
 		}
+		p.ProxyGateway.AttachOAuth(oauthManager)
 	}
 	return p, nil
 }
@@ -267,12 +283,16 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 // buildProxyRegistry seeds the Stage-5.1 provider registry from validated
 // config: one OpenAI-compatible invoker per connection, vault-backed
 // credential resolution, audited registration.
-func buildProxyRegistry(ctx context.Context, store *sqlite.Store, ids ports.IDGenerator, clock ports.Clock, vault *vault.Vault, proxy v1.ProxyConfig) (*application.ProxyRegistry, error) {
-	resolver := application.NewVaultCredentialResolver(vault)
-	registry := application.NewProxyRegistry(store, ids, clock, resolver)
+func buildProxyRegistry(ctx context.Context, store *sqlite.Store, ids ports.IDGenerator, clock ports.Clock, vault *vault.Vault, proxy v1.ProxyConfig, creds ports.ProviderCredentialResolver) (*application.ProxyRegistry, error) {
+	_ = vault
+	registry := application.NewProxyRegistry(store, ids, clock, creds)
 	configured := make([]application.ConfiguredProvider, 0, len(proxy.Providers))
 	for _, pc := range proxy.Providers {
-		invoker, err := openaicompat.New(pc.BaseURL)
+		baseURL, berr := v1.EffectiveBaseURL(pc.Kind, pc.BaseURL)
+		if berr != nil {
+			return nil, fmt.Errorf("bootstrap: provider %q: %w", pc.Name, berr)
+		}
+		invoker, err := openaicompat.New(baseURL)
 		if err != nil {
 			return nil, fmt.Errorf("bootstrap: provider %q: %w", pc.Name, err)
 		}
@@ -327,4 +347,23 @@ func resolveDataDir(override string) (string, error) {
 		return "", fmt.Errorf("resolve absolute data dir: %w", err)
 	}
 	return abs, nil
+}
+
+func buildOAuthProfiles(cfg []v1.ProxyOAuthProfileConfig) map[string]oauth.Profile {
+	out := make(map[string]oauth.Profile, len(cfg))
+	for _, prof := range cfg {
+		out[strings.TrimSpace(prof.Name)] = oauth.Profile{
+			AuthURL: prof.AuthURL, TokenURL: prof.TokenURL,
+			ClientID: prof.ClientID, Scopes: append([]string(nil), prof.Scopes...),
+		}
+	}
+	return out
+}
+
+func buildOAuthGrants(cfg []v1.ProxyOAuthProfileConfig) map[string]string {
+	out := make(map[string]string, len(cfg))
+	for _, prof := range cfg {
+		out[strings.TrimSpace(prof.Name)] = prof.Grant
+	}
+	return out
 }

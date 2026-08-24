@@ -306,8 +306,10 @@ func (i *Invoker) InvokeStream(ctx context.Context, req ports.ProviderInvocation
 		Error_Code: domain.ProxyErrStreamInterrupted})
 }
 
-// ListModels reads the /models discovery endpoint and returns model ids.
-func (i *Invoker) ListModels(ctx context.Context, credential []byte) ([]string, error) {
+// ListModels reads the /models discovery endpoint and returns model ids. It
+// satisfies ports.ProviderDiscovery for registry-driven discovery.
+func (i *Invoker) ListModels(ctx context.Context, credential []byte,
+) ([]ports.ProviderModelInfo, error) {
 	callCtx, cancel := context.WithTimeout(ctx, defaultCallTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(callCtx, http.MethodGet, i.baseURL+"/models", nil)
@@ -336,10 +338,11 @@ func (i *Invoker) ListModels(ctx context.Context, credential []byte) ([]string, 
 		return nil, &classifiedError{code: domain.ProxyErrUpstreamBadResponse, retryable: false,
 			message: "malformed discovery body"}
 	}
-	out := make([]string, 0, len(parsed.Data))
+	out := make([]ports.ProviderModelInfo, 0, len(parsed.Data))
 	for _, m := range parsed.Data {
 		if m.ID != "" {
-			out = append(out, m.ID)
+			out = append(out, ports.ProviderModelInfo{Provider: "openai-compatible",
+				Model: m.ID, Enabled: true})
 		}
 	}
 	return out, nil

@@ -473,3 +473,23 @@ func (s *Server) handleProxyAdminProviders(w http.ResponseWriter, r *http.Reques
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": out})
 }
+
+// handleProxyAdminModels serves GET /api/v1/proxy/admin/providers/{name}/models —
+// live discovery against the configured upstream ("any providers and their
+// models": OpenRouter, Kilo Code API, opencode zen gateways, vLLM/Ollama...).
+func (s *Server) handleProxyAdminModels(w http.ResponseWriter, r *http.Request) {
+	if s.p1 == nil || s.p1.ProxyRegistry == nil || s.p1.ProxyGateway == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
+			"provider proxy is not enabled")
+		return
+	}
+	providerName := r.PathValue("name")
+	models, err := s.p1.ProxyGateway.DiscoveredModels(r.Context(), providerName)
+	if err != nil {
+		proxyTerminalToHTTP(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "provider": providerName,
+		"data": models})
+}

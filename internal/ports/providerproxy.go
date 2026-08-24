@@ -28,7 +28,10 @@ import (
 // never log, cache beyond the request, or return material to transport code
 // that persists it.
 type ProviderCredentialResolver interface {
-	ResolveProviderCredential(ctx context.Context, ref domain.SecretRef) ([]byte, error)
+	// ResolveProviderCredential returns dispatch-ready bearer material for
+	// one configured provider. Implementations decide between static vault
+	// references and interactive OAuth sessions by provider name.
+	ResolveProviderCredential(ctx context.Context, provider string, ref domain.SecretRef) ([]byte, error)
 }
 
 // ProviderModelInfo is one model offered by an upstream provider connection.
@@ -43,7 +46,7 @@ type ProviderModelInfo struct {
 // ProviderDiscovery lists models for configured connections after domain
 // validation of provider responses (which are untrusted).
 type ProviderDiscovery interface {
-	ListModels(ctx context.Context, provider string) ([]ProviderModelInfo, error)
+	ListModels(ctx context.Context, credential []byte) ([]ProviderModelInfo, error)
 }
 
 // ProviderInvocationRequest is the normalized non-streaming invocation.

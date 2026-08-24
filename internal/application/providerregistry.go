@@ -21,16 +21,6 @@ const (
 // VaultCredentialResolver adapts the existing AES-256-GCM vault to the
 // provider-proxy credential port: material is resolved immediately before
 // dispatch and never cached here.
-type VaultCredentialResolver struct{ vault ports.SecretVault }
-
-func NewVaultCredentialResolver(vault ports.SecretVault) *VaultCredentialResolver {
-	return &VaultCredentialResolver{vault: vault}
-}
-
-func (r *VaultCredentialResolver) ResolveProviderCredential(ctx context.Context, ref domain.SecretRef) ([]byte, error) {
-	return r.vault.Resolve(ctx, ref)
-}
-
 // ConfiguredProvider is one validated upstream connection handed to the
 // registry at bootstrap (from the strict provider_proxy config block).
 type ConfiguredProvider struct {
@@ -44,6 +34,9 @@ type ConfiguredProvider struct {
 	// Provider-side quotas (Phase 5.3 follow-up). Zero = unlimited.
 	MaxTokensPerMin int64
 	MaxConcurrent   int
+	// OAuthProfile names an interactive login session backing this provider
+	// (Phase 5.1 follow-up). Empty = static vault API key.
+	OAuthProfile string
 }
 
 type providerEntry struct {
@@ -177,7 +170,7 @@ func (r *ProxyRegistry) Status(ctx context.Context) ([]ProviderStatus, error) {
 		state := CredentialStateConfigured
 		if !entry.spec.Enabled {
 			state = CredentialStateDisabled
-		} else if _, err := r.creds.ResolveProviderCredential(ctx, entry.spec.CredentialRef); err != nil {
+		} else if _, err := r.creds.ResolveProviderCredential(ctx, name, entry.spec.CredentialRef); err != nil {
 			state = CredentialStateUnresolvable
 		}
 		out = append(out, ProviderStatus{
@@ -216,7 +209,7 @@ func (r *ProxyRegistry) CredentialFor(ctx context.Context, provider string) ([]b
 	if !ok {
 		return nil, domain.SecretRef{}, fmt.Errorf("proxy registry: unknown provider %q", provider)
 	}
-	material, err := r.creds.ResolveProviderCredential(ctx, entry.spec.CredentialRef)
+	material, err := r.creds.ResolveProviderCredential(ctx, provider, entry.spec.CredentialRef)
 	if err != nil {
 		return nil, domain.SecretRef{}, fmt.Errorf("proxy registry: credential unavailable")
 	}
@@ -232,4 +225,45 @@ func (r *ProxyRegistry) Allowlist(provider string) []string {
 		return nil
 	}
 	return append([]string(nil), entry.spec.ModelAllowlist...)
+}
+
+// Discover performs live model discovery for one provider using its adapter.
+func (r *ProxyRegistry) Discover(ctx context.Context, provider string,
+	credential []byte) ([]ports.ProviderModelInfo, error) {
+
+	e, ok := r.providers[provider]
+	if !ok {
+		return nil, fmt.Errorf("proxy registry: unknown provider %q", provider)
+	}
+	discovery, ok := e.spec.Invoker.(ports.ProviderDiscovery)
+	if !ok {
+		return nil, fmt.Errorf("proxy registry: provider %q does not support discovery", provider)
+	}
+	all, err := discovery.ListModels(ctx, credential)
+	if err != nil {
+		return nil, err
+	}
+	allowlist := e.spec.ModelAllowlist
+	for i := range all {
+		all[i].Provider = provider
+		if len(allowlist) == 0 {
+			all[i].Enabled = true
+			continue
+		}
+		for _, allowedModel := range allowlist {
+			if all[i].Model == allowedModel {
+				all[i].Enabled = true
+				break
+			}
+		}
+	}
+	return all, nil
+}
+
+// OAuthProfileFor returns the interactive login profile bound to a provider.
+func (r *ProxyRegistry) OAuthProfileFor(provider string) string {
+	if e, ok := r.providers[provider]; ok {
+		return e.spec.OAuthProfile
+	}
+	return ""
 }

@@ -184,6 +184,17 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   конформанс против фейкового IdP (pending→approved→refresh). Конкретные
   client_id/endpoints Codex и Claude Code вносит оператор из документации
   вендора — хардкод чужих внутренних client_id недопустим.
+- **20. OAuth engine + any-provider — выполнен** (см. выше); статусы и
+  автопродление доступны через CLI и admin view.: device-flow + code/PKCE (loopback
+  listener), токены только в vault namespace "oauth:<profile>", автопродление
+  при 401 с одним retry, статусы active/login_required/unknown, CLI
+  `agents proxy oauth status|login`, конформанс против фейкового IdP
+  (pending→approved→refresh с ротацией).
+- **21. Any-provider model support — выполнен**: `providers[].kind`
+  шаблоны (openai/openrouter/groq/together/deepseek/mistral/xai/ollama/vllm)
+  с дефолтными base URL, N инстансов на kind с независимыми креденшелами,
+  живой discovery /models per provider (admin endpoint), архитектурный
+  референс — таблицы провайдеров opencode/KiloCode.
 - Остальной роадмап (schedules, external backends, DAG, RBAC/OIDC, PM
   integration, K8s/Scion, SIEM, browser UI) требует внешних сервисов либо
   отдельных продуктовых решений — остаётся deferred по ROADMAP. 5.1 provider

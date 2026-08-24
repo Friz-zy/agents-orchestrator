@@ -201,3 +201,41 @@ provider_proxy:
 		t.Fatalf("loopback http mcp rejected: %v", err)
 	}
 }
+
+// TestMultipleInstancesOfSameKind pins the "N accounts per provider" model:
+// two OpenAI instances with different names and credential refs coexist.
+func TestMultipleInstancesOfSameKind(t *testing.T) {
+	cfgText := `
+version: 1
+node:
+  operator: local
+runner:
+  type: shell
+  timeout: 1h
+provider_proxy:
+  enabled: true
+  providers:
+    - name: openai-personal
+      kind: openai
+      credential_ref: {scope: "project:p", id: key-a}
+    - name: openai-work
+      kind: openai
+      base_url: https://custom-gateway.corp/openai   # enterprise override
+      credential_ref: {scope: "project:p", id: key-b}
+`
+	cfg, err := DecodeYAMLStrict([]byte(cfgText))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("two instances rejected: %v", err)
+	}
+	a, b := cfg.Proxy.Providers[0], cfg.Proxy.Providers[1]
+	effectiveA, err := EffectiveBaseURL(a.Kind, a.BaseURL)
+	if err != nil || effectiveA != "https://api.openai.com/v1" {
+		t.Fatalf("kind default resolution wrong: %q err=%v", effectiveA, err)
+	}
+	if b.BaseURL != "https://custom-gateway.corp/openai" {
+		t.Fatalf("override lost on b: %q", b.BaseURL)
+	}
+}

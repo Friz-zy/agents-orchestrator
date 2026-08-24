@@ -30,6 +30,7 @@ type Gateway struct {
 	accounting         *Accounting
 	metrics            *ProxyMetrics
 	retainContent      bool // Phase 5.4 opt-in; contents are redacted pre-persist
+	oauth              *OAuthManager
 	pricing            *pricing.Catalog
 	breakers           map[string]*providerBreaker
 	providerSemaphores sync.Map // provider name -> chan struct{}
@@ -38,6 +39,10 @@ type Gateway struct {
 
 // AttachPricing wires the cost catalog enabling estimate reservations.
 func (g *Gateway) AttachPricing(c *pricing.Catalog) { g.pricing = c }
+
+// AttachOAuth enables automatic token refresh on upstream auth rejections
+// for providers bound to an interactive login profile (Phase 5.1 follow-up).
+func (g *Gateway) AttachOAuth(m *OAuthManager) { g.oauth = m }
 
 // EnableContentRetention turns on durable redacted prompt/response records.
 // Bootstrap calls it after reading the validated config flag.
@@ -353,6 +358,27 @@ func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) 
 			Messages:        messages,
 			MaxOutputTokens: req.MaxOutputTokens,
 		}, credential)
+		// Phase 5.1 follow-up: an upstream auth rejection on an OAuth-backed
+		// provider triggers ONE refresh + retry of the same candidate.
+		var ce interface{ TerminalCode() domain.ProxyErrorCode }
+		if invokeErr != nil && errors.As(invokeErr, &ce) &&
+			ce.TerminalCode() == domain.ProxyErrUpstreamAuth {
+			if profile := g.registry.OAuthProfileFor(cand.Provider); profile != "" && g.oauth != nil {
+				if refreshErr := g.oauth.Refresh(ctx, profile); refreshErr == nil {
+					refreshed, _, rerr := g.registry.CredentialFor(ctx, cand.Provider)
+					if rerr == nil {
+						res, invokeErr = invoker.Invoke(ctx, ports.ProviderInvocationRequest{
+							CorrelationID:   correlation,
+							Provider:        cand.Provider,
+							Model:           cand.Model,
+							ClientPrincipal: key.Principal,
+							Messages:        messages,
+							MaxOutputTokens: req.MaxOutputTokens,
+						}, refreshed)
+					}
+				}
+			}
+		}
 		if invokeErr == nil {
 			g.maybeRetainContent(ctx, correlation, key, cand, req.Model,
 				messagesText(messages), res.Content, [][]byte{credential})
@@ -744,4 +770,15 @@ func (g *Gateway) ResetBreaker(provider string) {
 // AcquireSlotForTest exposes slot acquisition for conformance probes.
 func (g *Gateway) AcquireSlotForTest(provider string) bool {
 	return g.acquireProviderSlot(provider)
+}
+
+// DiscoveredModels performs live /models discovery for one configured
+// provider through its adapter (Phase 5.1 follow-up: any OpenAI-compatible
+// subscription or gateway exposes its full model list here).
+func (g *Gateway) DiscoveredModels(ctx context.Context, provider string) ([]ports.ProviderModelInfo, error) {
+	credential, _, err := g.registry.CredentialFor(ctx, provider)
+	if err != nil {
+		return nil, err
+	}
+	return g.registry.Discover(ctx, provider, credential)
 }

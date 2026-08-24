@@ -201,8 +201,8 @@ func TestListModelsDiscovery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discovery: %v", err)
 	}
-	if len(models) != 2 || models[0] != "m-1" || models[1] != "m-2" {
-		t.Fatalf("models = %v", models)
+	if len(models) != 2 || models[0].Model != "m-1" || models[1].Model != "m-2" {
+		t.Fatalf("models = %+v", models)
 	}
 }
 

@@ -49,6 +49,10 @@ type ProxyConfig struct {
 	// Pricing sources per-token costs for budget estimates (Phase 5.3
 	// follow-up). Default source: OpenRouter public catalog.
 	Pricing ProxyPricingConfig `yaml:"pricing,omitempty" json:"pricing,omitempty"`
+	// OAuthProfiles declares operator-driven interactive login flows
+	// (Phase 5.1 follow-up). Endpoints and client_id come from vendor docs;
+	// refresh/access tokens land in the vault namespace "oauth:<name>".
+	OAuthProfiles []ProxyOAuthProfileConfig `yaml:"oauth_profiles,omitempty" json:"oauth_profiles,omitempty"`
 	// MCPServers is the STATIC allowlist of project-scoped MCP servers
 	// (Phase 5.5). Dynamic plugin loading is out of scope by threat model.
 	MCPServers []ProxyMCPServerConfig `yaml:"mcp_servers,omitempty" json:"mcp_servers,omitempty"`
@@ -58,6 +62,18 @@ type ProxyConfig struct {
 type ProxyPricingConfig struct {
 	Enabled bool   `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	URL     string `yaml:"url,omitempty" json:"url,omitempty"`
+}
+
+// ProxyOAuthProfileConfig declares one interactive provider login flow.
+type ProxyOAuthProfileConfig struct {
+	Name string `yaml:"name" json:"name"`
+	// Grant selects the flow: device (RFC 8628) or code_local_callback
+	// (authorization code + PKCE against a loopback listener).
+	Grant    string   `yaml:"grant" json:"grant" schemaEnum:",device,code_local_callback"`
+	AuthURL  string   `yaml:"auth_url" json:"auth_url"`
+	TokenURL string   `yaml:"token_url" json:"token_url"`
+	ClientID string   `yaml:"client_id" json:"client_id"`
+	Scopes   []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
 }
 
 // ProxyMCPServerConfig declares one approved MCP server.
@@ -86,11 +102,19 @@ type ProxyMCPServerConfig struct {
 // ProxyProviderConfig describes one upstream connection. CredentialRef points
 // at a vault secret; it is a reference, never a value.
 type ProxyProviderConfig struct {
-	Name          string         `yaml:"name" json:"name"`
+	Name string `yaml:"name" json:"name"`
+	// Kind selects a built-in OpenAI-compatible template (openai, openrouter,
+	// groq, together, deepseek, mistral, xai, ollama, vllm). Empty means a
+	// fully custom endpoint. Any number of instances per kind is allowed —
+	// each entry carries its own credential_ref or oauth_profile.
+	Kind          string         `yaml:"kind,omitempty" json:"kind,omitempty"`
 	BaseURL       string         `yaml:"base_url" json:"base_url"`
 	CredentialRef ProxySecretRef `yaml:"credential_ref" json:"credential_ref"`
-	Models        []string       `yaml:"models,omitempty" json:"models,omitempty"`
-	Enabled       bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	// OAuthProfile routes credentials through an interactive login flow
+	// (Phase 5.1 follow-up) instead of a static API key.
+	OAuthProfile string   `yaml:"oauth_profile,omitempty" json:"oauth_profile,omitempty"`
+	Models       []string `yaml:"models,omitempty" json:"models,omitempty"`
+	Enabled      bool     `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 	// Provider-side quotas (Phase 5.3 follow-up): zero = unlimited.
 	MaxTokensPerMin int64 `yaml:"max_tokens_per_min,omitempty" json:"max_tokens_per_min,omitempty"`
 	MaxConcurrent   int   `yaml:"max_concurrent,omitempty" json:"max_concurrent,omitempty"`
