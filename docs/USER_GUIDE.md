@@ -366,6 +366,28 @@ Behavior:
 Not yet implemented (see ROADMAP): continuation with imported history
 (`--continue`), per-profile runners, provider/model references.
 
+### CLI-agent profiles (coder/agentapi)
+
+A profile with `agent_type` runs a coding CLI under an external
+[coder/agentapi](https://github.com/coder/agentapi) server:
+
+```yaml
+run:
+  default_profile: claude-current
+  profiles:
+    claude-current:
+      runner: shell
+      command: ["claude", "--dangerously-skip-permissions"]
+      mode: current_worktree
+      agent_type: claude        # upstream alias or "custom"
+      agentapi_version: v0.4.2  # required pin; recorded in snapshot/audit
+```
+
+The launch composes `agentapi server --port N --type claude -- <command> …`,
+prints the loopback URL (`http://127.0.0.1:N`) plus attach instructions, and
+records version/port in the immutable snapshot. All agent output is redacted
+like any other session log; approvals still gate the spawn.
+
 ## Restart Reconciliation
 
 At startup (`bootstrap.Open`), the system:

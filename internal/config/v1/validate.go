@@ -5,6 +5,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rzv/agents-orchestrator/internal/domain"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -63,6 +65,11 @@ func validateRun(r RunConfig) error {
 				return fmt.Errorf("profile %q: command contains an empty or NUL-bearing argument", name)
 			}
 		}
+		// Agent-profile rules come first so their precise messages win over
+		// the generic interactive/runner pair below.
+		if err := validateAgentProfile(name, profile); err != nil {
+			return err
+		}
 		if profile.Interactive && profile.Runner != "tmux" {
 			return fmt.Errorf("profile %q: interactive requires the tmux runner", name)
 		}
@@ -115,6 +122,34 @@ func CheckLegacyKeys(raw []byte) error {
 		if reason, ok := legacyKeys[key]; ok {
 			return fmt.Errorf("legacy key %q is not supported: %s", key, reason)
 		}
+	}
+	return nil
+}
+
+// validateAgentProfile enforces the cli_agent profile contract (ADR-012):
+// agentapi runs as an external process under the shell runner, owns its own
+// PTY, and must be version-pinned for reproducible snapshots and audit.
+func validateAgentProfile(name string, p RunProfile) error {
+	if p.AgentType == "" {
+		if p.AgentAPIPath != "" || p.AgentAPIVersion != "" {
+			return fmt.Errorf("profile %q: agentapi_path/agentapi_version require agent_type", name)
+		}
+		return nil
+	}
+	if !domain.ValidAgentType(p.AgentType) {
+		return fmt.Errorf("profile %q: unknown agent_type %q; supported: claude, codex, gemini, aider, goose, opencode, amp, cursor, copilot, q, amazonq, auggie, custom", name, p.AgentType)
+	}
+	if p.Runner != "shell" {
+		return fmt.Errorf("profile %q: agent_type requires the shell runner; agentapi owns its own PTY", name)
+	}
+	if p.Interactive {
+		return fmt.Errorf("profile %q: interactive is not available for agent profiles; conversation happens over the agentapi HTTP surface or attach", name)
+	}
+	if strings.TrimSpace(p.AgentAPIVersion) == "" {
+		return fmt.Errorf("profile %q: agentapi_version is required (pin the tool version for reproducible snapshots)", name)
+	}
+	if len(p.Command) == 0 {
+		return fmt.Errorf("profile %q: command argv (the agent command) is required", name)
 	}
 	return nil
 }

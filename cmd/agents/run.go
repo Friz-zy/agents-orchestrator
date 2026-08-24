@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
 	"strings"
 
@@ -52,6 +53,9 @@ func runRun(args []string, dataDir string) {
 	if profile.Runner != cfg.Runner.Type {
 		fatal("run: profile runner %q does not match the configured runner %q; per-profile runners are not available yet", profile.Runner, cfg.Runner.Type)
 	}
+	if profile.AgentType != "" && cfg.Runner.Type != "shell" {
+		fatal("run: agent profiles require the shell runner; agentapi owns its own PTY")
+	}
 	mode := canonicalExecutionMode(mustFlagOrEmpty(fs, "mode"))
 	if fs.values["isolated"] == "true" && mode == "" {
 		mode = string(domain.ExecutionModeIsolated)
@@ -64,6 +68,19 @@ func runRun(args []string, dataDir string) {
 		// cleaned up on completion. The combination is rejected instead of
 		// silently leaking a worktree.
 		fatal("run: interactive profiles require --mode current (isolated worktrees are cleaned up on completion)")
+	}
+
+	var toolMetadata map[string]string
+	argv := append(append([]string(nil), profile.Command...), request)
+	var agentAPIPort int
+	if profile.AgentType != "" {
+		agentAPIPort = freeLoopbackPort()
+		composed, err := application.ComposeAgentAPIArgv(profile.AgentAPIPath, profile.AgentType, agentAPIPort, argv)
+		if err != nil {
+			fatal("run: %v", err)
+		}
+		argv = composed
+		toolMetadata = application.AgentAPIToolMetadata(profile.AgentAPIVersion, profile.AgentType, agentAPIPort)
 	}
 
 	resolved, err := p1.Run.Resolve(context.Background(), application.FastRunInput{
@@ -79,12 +96,14 @@ func runRun(args []string, dataDir string) {
 		fatal("%v", err)
 	}
 
-	argv := append(append([]string(nil), profile.Command...), request)
+	secretsFlag, _ := fs.get("secret")
 	started, err := p1.StartSession.Execute(context.Background(), application.StartSessionInput{
 		TaskID:        resolved.Task.ID,
 		Actor:         actorOrLocal(actor),
 		Argv:          argv,
+		Secrets:       secretBindings(secretsFlag),
 		ExecutionMode: mode,
+		ToolMetadata:  toolMetadata,
 	})
 	if err != nil {
 		fatal("%v", err)
@@ -100,6 +119,23 @@ func runRun(args []string, dataDir string) {
 		fmt.Printf("\nInteractive session is running. Attach with:\n")
 		fmt.Printf("  agents session attach --data-dir %s --id %s\n", dataDir, started.Session.ID)
 	}
+	if profile.AgentType != "" && agentAPIPort > 0 {
+		fmt.Printf("  agentapi (%s %s): http://127.0.0.1:%d  attach: agentapi attach --url localhost:%d\n",
+			profile.AgentType, profile.AgentAPIVersion, agentAPIPort, agentAPIPort)
+	}
+}
+
+// freeLoopbackPort reserves an ephemeral loopback port for the external
+// agentapi HTTP surface and releases it immediately before spawn (small
+// TOCTOU window accepted for the single-user local model; documented in
+// ADR-012).
+func freeLoopbackPort() int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		fatal("run: allocate loopback port: %v", err)
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }
 
 // mustWorkingDir returns the process working directory for discovery.
@@ -146,7 +182,7 @@ func splitRunArgs(args []string) (string, *flagSet) {
 	fs := &flagSet{values: map[string]string{}}
 	known := map[string]bool{
 		"project": true, "task": true, "profile": true,
-		"mode": true, "actor": true, "isolated": true,
+		"mode": true, "actor": true, "isolated": true, "secret": true,
 	}
 	var words []string
 	for i := 0; i < len(args); i++ {

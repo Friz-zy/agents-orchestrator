@@ -120,14 +120,12 @@ agents run --continue --global
 
 ### CLI Agent Adapter (coder/agentapi)
 
-Manage heterogeneous AI coding CLIs (Claude Code, Codex, Gemini, Aider, Goose,
-Amp, Cursor CLI) as controlled sessions. Integration mode: external
-`agentapi server --type=<agent> -- <agent argv>` launched through the existing
-argv-only shell runner; loopback-only agentapi HTTP surface; all conversation
-output flows through the per-session streaming redactor before persistence;
-approval gates and audit semantics unchanged. Scope, security boundaries, and
-acceptance tests: [plans/006-project-completion-plan.md](plans/006-project-completion-plan.md)
-§Фаза 5.
+**Implemented (2026-08-24, plans/006 Фаза 6, ADR-012):** `agents run` with an
+`agent_type` profile launches Claude Code, Codex, Gemini, Aider, Goose, Amp,
+Cursor CLI and others under an external `agentapi server` process through the
+argv-only shell runner; loopback port + pinned version land in snapshot tool
+metadata; conversation output is redacted like any other session log.
+Embedding agentapi as a library remains deferred until a capability review.
 
 ### AI Provider Proxy and MCP Gateway (Phase 5)
 

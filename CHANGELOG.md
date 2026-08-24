@@ -117,6 +117,20 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## CLI Agent Adapter (coder/agentapi, ADR-012)
+
+- **`agent_type` profiles**: `agents run` launches coding CLIs (claude, codex,
+  gemini, aider, goose, opencode, amp, cursor, copilot, q, amazonq, auggie,
+  custom) under an external `agentapi server --port N --type T -- <agent>`
+  process through the existing argv-only shell runner.
+- **Loopback port** allocated per launch and recorded with the pinned
+  `agentapi_version` in immutable snapshot tool metadata (migration v6) and
+  printed to the operator with attach instructions.
+- **Redaction proven by e2e**: vault-injected secrets echoed by the agent are
+  `[REDACTED]` in durable logs; process-group cancellation of the composed
+  command records `session.canceled`. Tests use a fake agentapi script — no
+  real AI CLIs.
+
 ## Fast Run CLI (`agents run`)
 
 - **Working-directory discovery**: resolves the current directory to a

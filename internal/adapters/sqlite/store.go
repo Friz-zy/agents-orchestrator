@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/rzv/agents-orchestrator/internal/domain"
@@ -312,11 +313,22 @@ func (t *txn) CreateSnapshot(ctx context.Context, snap domain.ExecutionSnapshot)
 	if err != nil {
 		return fmt.Errorf("sqlite: marshal artifact paths: %w", err)
 	}
+	toolMeta := "{}"
+	if snap.ToolMetadata != nil {
+		if err := validateToolMetadata(snap.ToolMetadata); err != nil {
+			return fmt.Errorf("sqlite: %w", err)
+		}
+		b, err := json.Marshal(snap.ToolMetadata)
+		if err != nil {
+			return fmt.Errorf("sqlite: marshal tool metadata: %w", err)
+		}
+		toolMeta = string(b)
+	}
 	_, err = t.db.ExecContext(ctx, `
-INSERT INTO snapshots (id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, execution_mode, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO snapshots (id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, execution_mode, tool_metadata, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(snap.ID), string(snap.SessionID), string(snap.RunnerType),
-		snap.ResourceRef, string(refs), string(command), string(env), snap.BaseRef, snap.Branch, snap.Policy, string(artifacts), string(snap.ExecutionMode), snap.CreatedAt.Format(time.RFC3339Nano))
+		snap.ResourceRef, string(refs), string(command), string(env), snap.BaseRef, snap.Branch, snap.Policy, string(artifacts), string(snap.ExecutionMode), toolMeta, snap.CreatedAt.Format(time.RFC3339Nano))
 	if err != nil {
 		return mapExecErr(err, "snapshot")
 	}
@@ -538,12 +550,12 @@ FROM resources WHERE project_id = ? ORDER BY created_at ASC`, string(projectID))
 
 func getSnapshotRow(ctx context.Context, q queryer, sessionID domain.ID) (domain.ExecutionSnapshot, error) {
 	var snap domain.ExecutionSnapshot
-	var refs, command, environment, artifactPaths, executionMode string
+	var refs, command, environment, artifactPaths, executionMode, toolMetadata string
 	var createdAt string
 	err := q.QueryRowContext(ctx, `
-SELECT id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, execution_mode, created_at
+SELECT id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, execution_mode, tool_metadata, created_at
 FROM snapshots WHERE session_id = ?`, string(sessionID)).
-		Scan(&snap.ID, &snap.SessionID, &snap.RunnerType, &snap.ResourceRef, &refs, &command, &environment, &snap.BaseRef, &snap.Branch, &snap.Policy, &artifactPaths, &executionMode, &createdAt)
+		Scan(&snap.ID, &snap.SessionID, &snap.RunnerType, &snap.ResourceRef, &refs, &command, &environment, &snap.BaseRef, &snap.Branch, &snap.Policy, &artifactPaths, &executionMode, &toolMetadata, &createdAt)
 	if err != nil {
 		return domain.ExecutionSnapshot{}, mapQueryErr(err, "snapshot")
 	}
@@ -551,6 +563,12 @@ FROM snapshots WHERE session_id = ?`, string(sessionID)).
 	snap.ExecutionMode = domain.ExecutionMode(executionMode)
 	if normalized, normErr := domain.NormalizeExecutionMode(snap.ExecutionMode); normErr == nil {
 		snap.ExecutionMode = normalized
+	}
+	if strings.TrimSpace(toolMetadata) != "" {
+		meta := map[string]string{}
+		if err := json.Unmarshal([]byte(toolMetadata), &meta); err == nil {
+			snap.ToolMetadata = meta
+		}
 	}
 	if refs != "" {
 		_ = json.Unmarshal([]byte(refs), &snap.SecretRefs)
@@ -639,4 +657,23 @@ func mapQueryErr(err error, entity string) error {
 		return ports.ErrNotFound
 	}
 	return fmt.Errorf("sqlite: read %s: %w", entity, err)
+}
+
+// validateToolMetadata bounds the auxiliary tool facts persisted with a
+// snapshot: small, non-secret key/value pairs only.
+func validateToolMetadata(meta map[string]string) error {
+	const maxEntries = 16
+	const maxValueLen = 512
+	if len(meta) > maxEntries {
+		return fmt.Errorf("tool metadata exceeds %d entries", maxEntries)
+	}
+	for k, v := range meta {
+		if strings.TrimSpace(k) == "" || strings.ContainsAny(k, "\x00") {
+			return fmt.Errorf("tool metadata has an empty or NUL-bearing key")
+		}
+		if strings.ContainsRune(v, '\x00') || len(v) > maxValueLen {
+			return fmt.Errorf("tool metadata value for %q is empty-bearing NUL or too long", k)
+		}
+	}
+	return nil
 }

@@ -36,6 +36,64 @@
           "type": "string"
         },
         "profiles": {
+          "additionalProperties": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "additionalProperties": false,
+            "properties": {
+              "agent_type": {
+                "enum": [
+                  "claude",
+                  "codex",
+                  "gemini",
+                  "aider",
+                  "goose",
+                  "opencode",
+                  "amp",
+                  "cursor",
+                  "copilot",
+                  "q",
+                  "amazonq",
+                  "auggie",
+                  "custom"
+                ],
+                "type": "string"
+              },
+              "agentapi_path": {
+                "type": "string"
+              },
+              "agentapi_version": {
+                "type": "string"
+              },
+              "command": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "interactive": {
+                "type": "boolean"
+              },
+              "mode": {
+                "enum": [
+                  "current_worktree",
+                  "isolated_worktree"
+                ],
+                "type": "string"
+              },
+              "runner": {
+                "enum": [
+                  "shell",
+                  "tmux"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "runner",
+              "command"
+            ],
+            "type": "object"
+          },
           "type": "object"
         }
       },

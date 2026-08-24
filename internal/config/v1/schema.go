@@ -56,6 +56,20 @@ func jsonSchemaProperty(f reflect.StructField) map[string]any {
 		prop["type"] = "boolean"
 	case reflect.String:
 		prop["type"] = "string"
+	case reflect.Slice, reflect.Array:
+		prop["type"] = "array"
+		switch f.Type.Elem().Kind() {
+		case reflect.String:
+			prop["items"] = map[string]any{"type": "string"}
+		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+			prop["items"] = map[string]any{"type": "integer"}
+		default:
+			if f.Type.Elem().Kind() == reflect.Struct {
+				prop["items"] = buildSchema(f.Type.Elem())
+			} else {
+				prop["items"] = map[string]any{}
+			}
+		}
 	default:
 		prop["type"] = "object"
 	}
@@ -113,9 +127,14 @@ func buildSchema(t reflect.Type) map[string]any {
 		if f.Type.Kind() == reflect.Struct && f.Type.Name() != "" {
 			// Nested struct: recurse to build its properties.
 			nested := buildSchema(f.Type)
-			// Preserve enum constraint if present on the struct field itself
-			// is not applicable; nested structs build their own.
 			properties[name] = nested
+		} else if f.Type.Kind() == reflect.Map && f.Type.Elem().Kind() == reflect.Struct {
+			// Map of structs (e.g. run.profiles): each value is validated
+			// against the value type's schema.
+			properties[name] = map[string]any{
+				"type":                 "object",
+				"additionalProperties": buildSchema(f.Type.Elem()),
+			}
 		} else {
 			properties[name] = jsonSchemaProperty(f)
 		}

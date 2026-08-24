@@ -199,7 +199,8 @@ type ExecutionSnapshot struct {
 	BaseRef       string
 	Branch        string
 	Policy        string
-	ExecutionMode ExecutionMode // empty means isolated_worktree (legacy rows)
+	ExecutionMode ExecutionMode     // empty means isolated_worktree (legacy rows)
+	ToolMetadata  map[string]string // auxiliary tool facts (e.g. agentapi version/port); never secret material
 	CreatedAt     time.Time
 }
 

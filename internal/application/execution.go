@@ -55,7 +55,8 @@ type StartSessionInput struct {
 	Environment   []string
 	Secrets       []SecretBinding
 	Artifacts     []string
-	ExecutionMode string // "", "isolated_worktree" (default) or "current_worktree" (ADR-011)
+	ExecutionMode string            // "", "isolated_worktree" (default) or "current_worktree" (ADR-011)
+	ToolMetadata  map[string]string // non-secret tool facts persisted with the snapshot (ADR-012)
 }
 type StartSessionResult struct {
 	Session  domain.Session
@@ -166,7 +167,7 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 			refs = append(refs, b.Ref)
 			envNames = append(envNames, b.Name)
 		}
-		snap := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapRaw)), SessionID: session.ID, RunnerType: uc.runner.Type(), ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: envNames, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUser, ExecutionMode: executionMode, CreatedAt: now}
+		snap := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapRaw)), SessionID: session.ID, RunnerType: uc.runner.Type(), ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: envNames, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUser, ExecutionMode: executionMode, ToolMetadata: copyToolMetadata(in.ToolMetadata), CreatedAt: now}
 		if err := tx.CreateSession(ctx, session); err != nil {
 			return err
 		}

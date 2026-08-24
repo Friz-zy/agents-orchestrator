@@ -61,13 +61,25 @@ type RunProfile struct {
 	// Runner selects the adapter for this profile: shell or tmux.
 	Runner string `yaml:"runner" json:"runner" schemaEnum:"shell,tmux"`
 	// Command is the argv template to execute. Every element must be
-	// non-empty and free of NUL bytes.
+	// non-empty and free of NUL bytes. For agent profiles it is the agent
+	// command passed to agentapi after `--`; the user request is appended as
+	// its final element.
 	Command []string `yaml:"command" json:"command"`
 	// Interactive marks tmux profiles that stay attachable after launch.
 	Interactive bool `yaml:"interactive,omitempty" json:"interactive,omitempty"`
 	// Mode pins the execution mode (ADR-011): current_worktree or
 	// isolated_worktree. Empty defers to the launch-time default.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty" schemaEnum:",current_worktree,isolated_worktree"`
+	// AgentType turns the profile into a cli_agent profile (ADR-012): the
+	// command runs under an external coder/agentapi server. One of claude,
+	// codex, gemini, aider, goose, opencode, amp, cursor, copilot, q,
+	// amazonq, auggie, custom.
+	AgentType string `yaml:"agent_type,omitempty" json:"agent_type,omitempty" schemaEnum:",claude,codex,gemini,aider,goose,opencode,amp,cursor,copilot,q,amazonq,auggie,custom"`
+	// AgentAPIPath is the agentapi binary. Default: "agentapi" on PATH.
+	AgentAPIPath string `yaml:"agentapi_path,omitempty" json:"agentapi_path,omitempty"`
+	// AgentAPIVersion pins the expected agentapi version; required for agent
+	// profiles and recorded in the execution snapshot and audit trail.
+	AgentAPIVersion string `yaml:"agentapi_version,omitempty" json:"agentapi_version,omitempty"`
 }
 
 // RunConfig groups fast-run settings. Profiles are optional; when absent,

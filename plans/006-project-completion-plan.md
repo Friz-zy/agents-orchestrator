@@ -128,9 +128,16 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   выбор профиля по умолчанию и per-profile runners НЕ реализованы (см.
   ROADMAP).
 
-### Фаза 5 — CLI Agent Adapter через coder/agentapi
+### Фаза 6 — CLI Agent Adapter через coder/agentapi — выполнена
 
-Источник: https://github.com/coder/agentapi (Go, MIT). HTTP API поверх PTY
+Реализация: внешние процессы (`agentapi server --port N --type T -- <argv>`)
+через shell runner; порт из loopback-пула; версия пинируется в профиле и
+попадает в snapshot tool metadata (миграция v6) и audit; redaction всего
+вывода агента; e2e с фейковым agentapi-скриптом (успех+redaction+cancel).
+ADR-012 фиксирует границы. Встраивание библиотеки — только после отдельного
+capability review.
+
+Исторический контекст плана: https://github.com/coder/agentapi (Go, MIT). HTTP API поверх PTY
 для Claude Code, Codex, Gemini CLI, Aider, Goose, Amp, Cursor CLI и др.;
 endpoint'ы GET /messages, POST /message, GET /status, GET /events (SSE);
 по умолчанию слушает loopback с host-allowlist.

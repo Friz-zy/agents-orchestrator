@@ -130,7 +130,10 @@ func TestSnapshotRoundTripLegacyRowsDefaultToIsolated(t *testing.T) {
 		if err := tx.CreateSnapshot(ctx, domain.ExecutionSnapshot{ID: "snap_x", SessionID: "sess_x", RunnerType: domain.RunnerTypeShell, ResourceRef: "/tmp/x", BaseRef: "HEAD", Branch: "b", Policy: "p", CreatedAt: now}); err != nil {
 			return err
 		}
-		return tx.CreateSnapshot(ctx, domain.ExecutionSnapshot{ID: "snap_y", SessionID: "sess_y", RunnerType: domain.RunnerTypeShell, ResourceRef: "/tmp/y", BaseRef: "HEAD", Branch: "b", Policy: "p", ExecutionMode: domain.ExecutionModeCurrent, CreatedAt: now})
+		if err := tx.CreateSnapshot(ctx, domain.ExecutionSnapshot{ID: "snap_y", SessionID: "sess_y", RunnerType: domain.RunnerTypeShell, ResourceRef: "/tmp/y", BaseRef: "HEAD", Branch: "b", Policy: "p", ExecutionMode: domain.ExecutionModeCurrent, ToolMetadata: map[string]string{domain.ToolMetadataTool: "coder/agentapi", domain.ToolMetadataVersion: "v0.0.0-test", domain.ToolMetadataPort: "45678"}, CreatedAt: now}); err != nil {
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -148,6 +151,9 @@ func TestSnapshotRoundTripLegacyRowsDefaultToIsolated(t *testing.T) {
 	}
 	if gotY.ExecutionMode != domain.ExecutionModeCurrent {
 		t.Fatalf("explicit row mode = %q", gotY.ExecutionMode)
+	}
+	if gotY.ToolMetadata[domain.ToolMetadataTool] != "coder/agentapi" || gotY.ToolMetadata[domain.ToolMetadataPort] != "45678" {
+		t.Fatalf("tool metadata round trip failed: %+v", gotY.ToolMetadata)
 	}
 }
 
