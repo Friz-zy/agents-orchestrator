@@ -268,15 +268,16 @@ provider-proxy core is usable.
   tests; load tests establish safe initial queue, timeout, and concurrency
   defaults before general availability.
 
-### Terminal WebSocket Transport
+### Terminal WebSocket Transport — CLOSED (superseded)
 
-The attach token store (`internal/adapters/httpapi/tokens.go`) issues
-short-lived, single-use, session-bound tokens, but the WebSocket transport
-itself is not implemented. Requires:
-
-- A capability-reviewed WebSocket library (or stdlib upgrade).
-- Explicit attach authorization decision port.
-- Loopback-only binding in MVP; non-loopback requires network auth.
+Closed on 2026-08-24 by [ADR-015](docs/adr/015-websocket-superseded-by-agentapi.md):
+for AI CLI sessions the external agentapi surface already provides
+observe+control (GET /messages, POST /message, GET /events SSE, built-in
+chat UI, `agentapi attach`), making a proprietary WS layer redundant. For raw
+shell/tmux sessions remote terminal control stays an explicit deferral with
+no current consumer; local attach and log polling cover the MVP needs. The
+attach token store remains in place for the local attach path and as the
+extension point should this ever be revisited.
 
 ### External Secret Backends
 

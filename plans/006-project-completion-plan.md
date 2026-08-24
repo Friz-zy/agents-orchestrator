@@ -35,9 +35,9 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   (G1–G3), затем Vault CLI (маленький, разблокирует реальное использование
   секретов), затем Fast Run CLI. Provider Proxy остаётся отдельным эпиком со
   своими delivery gates и не входит в сессию завершения MVP.
-- Terminal WebSocket (P1-2): осознанный deferral — нет stdlib WebSocket;
-  выбор библиотеки требует ADR/capability review; локальный tmux attach уже
-  закрывает потребность MVP. Не half-implementить.
+- Terminal WebSocket (P1-2): закрыт по ADR-015 — superseded agentapi-surface
+  для AI CLI сессий; для shell/tmux — deferral без потребителя (первичная
+  причина больше не отсутствие библиотеки, а отсутствие сценария).
 - E2E основного потока добавляется как Go integration test (имя содержит
   `Smoke`), а не хрупкий shell-парсинг в Makefile.
 
@@ -48,7 +48,8 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
 3. G3 — отсутствуют fuzz-цели.
 4. P1-1 Vault CLI — отсутствует (секреты только программно).
 5. Fast Run CLI (`agents run`, топ роадмапа) — отсутствует полностью.
-6. P1-2 Terminal WebSocket transport — только token store (deferral, см. выше).
+6. P1-2 Terminal WebSocket transport — закрыт как superseded/deferral
+   (ADR-015); token store сохранён для локального attach.
 7. P1-3 external secret backends, P1-4 schedules, P1-5 Docker runner, DAG,
    OIDC/RBAC, PM integration, K8s/Scion, SIEM, browser UI — Phase 5+ deferrals
    вне сессии завершения.
@@ -164,6 +165,9 @@ agentapi как Go-библиотеки не выполняется до отд�
 - Весь вывод агента проходит через пер-session streaming redactor до
   persistence/display; секреты из окружения не должны появляться ни в
   /messages-снимках, которые попадают в наши логи.
+  Уточнение (ADR-015): при реальном agentapi разговор персистится на его
+  loopback-поверхности; наш store получает process-level вывод и применяет
+  redaction ко всему, что через него транзитирует.
 - Approval gate продолжает блокировать spawn защищённых сессий; agentapi не
   получает права одобрять/расширять scope.
 - Версия agentapi пинируется в конфигурации профиля и записывается в
@@ -178,5 +182,6 @@ runner, redaction, cancel process group, reconcile, audit. Реальные AI C
 
 - AI Provider Proxy / MCP Gateway (Phase 5 epic) — вне сессии; требует
   собственных ADR/threat-model/conformance gates из ROADMAP §Delivery gates.
-- Terminal WebSocket, external secret backends, Docker/K8s/Scion, schedules,
+- Terminal WebSocket — закрыт (ADR-015); external secret backends,
+  Docker/K8s/Scion, schedules,
   RBAC/OIDC, browser UI, SIEM — остаются deferred с обоснованием.

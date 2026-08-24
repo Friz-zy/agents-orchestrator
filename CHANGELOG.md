@@ -117,6 +117,16 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Terminal WebSocket Item Closed (ADR-015)
+
+- ROADMAP P1-2 closed as superseded: the agentapi surface (messages/message/
+  events SSE/chat/attach) covers interactive AI CLI workloads; remote raw-
+  terminal control for plain shell/tmux has no consumer and stays deferred.
+  The attach token store is kept for the local attach path.
+- Documented the honest boundary of external-process mode: real agentapi
+  conversations persist on agentapi's loopback surface, not through our log
+  store; our redaction pipeline covers everything that transits our store.
+
 ## Profile Provider/Model References (Fast Run complete)
 
 - `profiles[].provider` / `profiles[].model` — optional reference-token
