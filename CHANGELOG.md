@@ -158,6 +158,18 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## Provider Proxy: Build Vs Adopt Research (ADR-018)
+
+- Verified licenses/languages/popularity of litellm, new-api, one-api,
+  portkey/gateway and glide against GitHub API + LICENSE sources.
+- Decision: continue the staged in-house build per ADR-017 invariants
+  (vault-only secrets, hash-chain audit, principal/correlation integration,
+  redaction pipeline, embedded lifecycle); no mature candidate is an
+  importable Go library; sidecars remain an operator-run experimental path
+  behind a capability-reviewed port with digest-pinned images.
+- Stage 5.1 implementation (openaicompat adapter + provider registry) is
+  preserved on the `stage51-openaicompat-wip` branch and resumes next phase.
+
 ## Profile Provider/Model References (Fast Run complete)
 
 - `profiles[].provider` / `profiles[].model` — optional reference-token

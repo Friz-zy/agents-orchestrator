@@ -145,6 +145,16 @@ ports, strict config contract (no credential fields possible), normalized
 error/usage taxonomy with invariants, trust-model summary. Stages 5.1+
 follow as separately gated phases.
 
+**Build-vs-adopt decision (2026-08-24,
+[ADR-018](docs/adr/018-proxy-build-vs-adopt.md)):** evaluated litellm (MIT),
+new-api (AGPL-3.0), one-api (MIT), portkey/gateway (MIT), glide (Apache-2.0)
+— verified licenses/stars via GitHub API and LICENSE files. None satisfies
+our vault-only secrets, hash-chain audit, principal integration, redaction
+pipeline and embedded lifecycle invariants; none is an importable Go
+library. Decision: continue the staged build; sidecars remain an allowed
+operator-run experimental upstream behind a capability-reviewed port with
+digest-pinned images.
+
 #### Product boundary and rollout
 
 1. **Phase 5.0 — contracts and safety baseline**
