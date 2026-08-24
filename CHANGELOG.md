@@ -158,6 +158,22 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## Provider Proxy Stage 5.4 — Records, Views, Metrics, Runbooks
+
+- **Opt-in content retention** (`provider_proxy.retain_content`): retained
+  prompt/response pairs pass a per-record streaming redactor seeded with the
+  DISPATCH-TIME provider credential — upstream echoes of the key in any
+  encoding or across chunk boundaries are scrubbed before persistence
+  (migration v10, unique correlation id). Default stays metadata-only.
+- **Visibility APIs**: client view GET /v1/usage (own records only), admin
+  aggregate GET /api/v1/proxy/admin/usage, CLI `agents proxy usage`.
+- **Opt-in Prometheus exposition** at GET /metrics
+  (`provider_proxy.metrics_enabled`): request/failure/token/quota-rejection
+  counters and latency aggregates with bounded label cardinality; absent
+  from routing unless enabled.
+- **docs/RUNBOOKS.md**: procedures for credential expiry, provider outage,
+  budget exhaustion, client-key rotation and DB recovery.
+
 ## Provider Proxy Stage 5.3 — Streaming, Accounting, Budgets
 
 - **SSE streaming**: POST /v1/chat/completions with stream:true emits

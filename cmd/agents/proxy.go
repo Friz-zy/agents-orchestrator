@@ -49,7 +49,7 @@ func runProxy(args []string, dataDir string) {
 //	agents proxy keys revoke --id ID
 func runProxyKeys(args []string, dataDir string) {
 	if len(args) < 1 {
-		fatal("usage: agents proxy keys issue|list|revoke")
+		fatal("usage: agents proxy keys issue|list|revoke|usage")
 	}
 	p1 := openPhase1(dataDir)
 	defer p1.Store.Close()
@@ -102,6 +102,8 @@ func runProxyKeys(args []string, dataDir string) {
 			fmt.Printf("id=%s principal=%s prefix=%s aliases=%s status=%s\n",
 				k.ID, k.Principal, k.Prefix, k.Aliases, k.Status)
 		}
+	case "usage":
+		runProxyUsage(args[1:], dataDir)
 	case "revoke":
 		fs := parseFlags(args[1:])
 		id := fs.must("id")
@@ -112,4 +114,49 @@ func runProxyKeys(args []string, dataDir string) {
 	default:
 		fatal("unknown proxy keys subcommand %q; available: issue, list, revoke", args[0])
 	}
+}
+
+// runProxyUsage prints recent usage records (admin view).
+//
+// Usage:
+//
+//	agents proxy usage [--principal NAME] [--limit N]
+func runProxyUsage(args []string, dataDir string) {
+	fs := parseFlags(args)
+	p1 := openPhase1(dataDir)
+	defer p1.Store.Close()
+	if p1.ProxyGateway == nil {
+		fatal("provider proxy is not enabled; set provider_proxy.enabled in config.yaml")
+	}
+	limit := 100
+	if raw := mustFlagOrEmpty(fs, "limit"); raw != "" {
+		if n := parsePositiveInt(raw); n > 0 {
+			limit = n
+		}
+	}
+	usage, err := p1.ProxyGateway.AllUsage(context.Background(), limit)
+	if err != nil {
+		fatal("%v", err)
+	}
+	if len(usage) == 0 {
+		fmt.Println("no proxy usage recorded")
+		return
+	}
+	for _, u := range usage {
+		fmt.Printf("corr=%s principal=%s provider=%s model=%s alias=%s status=%s in=%d out=%d latency_ms=%d\n",
+			u.CorrelationID, u.ClientPrincipal, u.Provider, u.Model, u.Alias,
+			u.Status, u.InputTokens, u.OutputTokens, u.LatencyMillis)
+	}
+}
+
+// parsePositiveInt parses a positive decimal integer, 0 on failure.
+func parsePositiveInt(raw string) int {
+	n := 0
+	for _, c := range strings.TrimSpace(raw) {
+		if c < '0' || c > '9' {
+			return 0
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n
 }

@@ -274,3 +274,122 @@ func (v *fakeVaultForProxy) Resolve(_ context.Context, ref domain.SecretRef) ([]
 	}
 	return nil, domain.ErrEmptyID
 }
+
+// TestProxyUsageAndMetricsEndpoints covers Stage 5.4 visibility surfaces:
+// the client /v1/usage scoping, the admin aggregate endpoint, and the opt-in
+// Prometheus /metrics exposition (absent unless enabled).
+func TestProxyUsageAndMetricsEndpoints(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"choices":[{"message":{"content":"x"}}],
+"usage":{"prompt_tokens":2,"completion_tokens":5}}`))
+	}))
+	defer upstream.Close()
+
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	vault := &fakeVaultForProxy{values: map[domain.SecretRef][]byte{}}
+	resolver := application.NewVaultCredentialResolver(vault)
+	registry := application.NewProxyRegistry(store, idgen.NewGenerator(), idgen.NewClock(), resolver)
+	inv, err := openaicompat.New(upstream.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ref := domain.SecretRef{Scope: "project:p", ID: "k"}
+	vault.values[ref] = []byte("k")
+	if err := registry.SeedFromConfig(ctx, []application.ConfiguredProvider{{
+		Name: "up", BaseURL: upstream.URL, Enabled: true,
+		CredentialRef: ref, Invoker: inv, Streamer: inv,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	registry.SeedAliases(map[string][]ports.RoutingCandidate{
+		"senior": {{Provider: "up", Model: "m-1"}},
+	})
+	metrics := application.NewProxyMetrics()
+	keys := application.NewProxyKeyService(store, idgen.NewGenerator(), idgen.NewClock())
+	gateway := application.NewGateway(store, idgen.NewGenerator(), idgen.NewClock(),
+		keys, registry, application.NewAccounting(store, idgen.NewClock()))
+	gateway.AttachMetrics(metrics)
+	p1 := &bootstrap.Phase1{ProxyRegistry: registry, ProxyKeys: keys,
+		ProxyGateway: gateway, ProxyMetrics: metrics}
+
+	httpSrv := httptest.NewServer(New(p1, "127.0.0.1:0", nil).Handler())
+	defer httpSrv.Close()
+
+	issued, err := keys.Issue(ctx, application.IssueKeyInput{Principal: "client-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := `{"model":"senior","messages":[{"role":"user","content":"hi"}]}`
+	req, _ := http.NewRequest("POST", httpSrv.URL+"/v1/chat/completions",
+		strings.NewReader(payload))
+	req.Header.Set("Authorization", "Bearer "+issued.Plaintext)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	// Client usage view: own records only.
+	usageReq, _ := http.NewRequest("GET", httpSrv.URL+"/v1/usage", nil)
+	usageReq.Header.Set("Authorization", "Bearer "+issued.Plaintext)
+	resp, err = http.DefaultClient.Do(usageReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var usageBody struct {
+		Data []struct {
+			CorrelationID string `json:"correlation_id"`
+			Status        string `json:"status"`
+			InputTokens   int64  `json:"input_tokens"`
+		} `json:"data"`
+	}
+	rawUsage, _ := io.ReadAll(resp.Body)
+	t.Logf("usage body: %s", string(rawUsage))
+	_ = json.NewDecoder(strings.NewReader(string(rawUsage))).Decode(&usageBody)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || len(usageBody.Data) != 1 ||
+		usageBody.Data[0].Status != "ok" || usageBody.Data[0].InputTokens != 2 {
+		t.Fatalf("client usage wrong: status=%d %+v", resp.StatusCode, usageBody)
+	}
+
+	// Admin aggregate spans principals.
+	adminResp, err := http.DefaultClient.Get(httpSrv.URL + "/api/v1/proxy/admin/usage")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adminBody, _ := io.ReadAll(adminResp.Body)
+	adminResp.Body.Close()
+	if !strings.Contains(string(adminBody), `"principal":"client-a"`) {
+		t.Fatalf("admin usage missing principal:\n%s", adminBody)
+	}
+
+	// Metrics endpoint enabled → exposition contains counters.
+	mResp, err := http.DefaultClient.Get(httpSrv.URL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mBody, _ := io.ReadAll(mResp.Body)
+	mResp.Body.Close()
+	if mResp.StatusCode != 200 ||
+		!strings.Contains(string(mBody), `agents_proxy_requests_total`) {
+		t.Fatalf("metrics exposition wrong: %d\n%s", mResp.StatusCode, mBody)
+	}
+
+	// Disabled proxy metrics: a fresh server without the registry renders 404.
+	p1Disabled := &bootstrap.Phase1{}
+	disabledSrv := httptest.NewServer(New(p1Disabled, "127.0.0.1:0", nil).Handler())
+	defer disabledSrv.Close()
+	if r2, err := http.DefaultClient.Get(disabledSrv.URL + "/metrics"); err != nil {
+		t.Fatal(err)
+	} else if r2.StatusCode != http.StatusNotFound && r2.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("disabled /metrics unexpected status %d", r2.StatusCode)
+	} else {
+		r2.Body.Close()
+	}
+}

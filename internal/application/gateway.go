@@ -21,14 +21,23 @@ import (
 // slice serves non-streaming only — streaming endpoints arrive with 5.3's
 // accounting and the explicit interrupted-stream contract.
 type Gateway struct {
-	store      ports.Store
-	ids        ports.IDGenerator
-	clock      ports.Clock
-	keys       *ProxyKeyService
-	registry   *ProxyRegistry
-	accounting *Accounting
-	limiter    *fixedWindowLimiter
+	store         ports.Store
+	ids           ports.IDGenerator
+	clock         ports.Clock
+	keys          *ProxyKeyService
+	registry      *ProxyRegistry
+	accounting    *Accounting
+	metrics       *ProxyMetrics
+	retainContent bool // Phase 5.4 opt-in; contents are redacted pre-persist
+	limiter       *fixedWindowLimiter
 }
+
+// EnableContentRetention turns on durable redacted prompt/response records.
+// Bootstrap calls it after reading the validated config flag.
+func (g *Gateway) EnableContentRetention() { g.retainContent = true }
+
+// AttachMetrics wires the /metrics counter registry.
+func (g *Gateway) AttachMetrics(m *ProxyMetrics) { g.metrics = m }
 
 func NewGateway(store ports.Store, ids ports.IDGenerator, clock ports.Clock, keys *ProxyKeyService, registry *ProxyRegistry, accounting *Accounting) *Gateway {
 	if accounting == nil {
@@ -78,6 +87,14 @@ func terminalFrom(err error, correlationID string) error {
 	return terminal
 }
 
+func messagesText(msgs []ports.ProxyMessage) string {
+	var b strings.Builder
+	for _, m := range msgs {
+		fmt.Fprintf(&b, "%s: %s\n", m.Role, m.Content)
+	}
+	return b.String()
+}
+
 func sanitizedClassMessage(code domain.ProxyErrorCode) string {
 	switch code {
 	case domain.ProxyErrUpstreamAuth:
@@ -87,6 +104,16 @@ func sanitizedClassMessage(code domain.ProxyErrorCode) string {
 	default:
 		return "upstream request failed"
 	}
+}
+
+// UsageFor returns recent usage records for one principal (client view).
+func (g *Gateway) UsageFor(ctx context.Context, principal string, limit int) ([]domain.ProxyUsageRecord, error) {
+	return g.store.ListProxyUsage(ctx, principal, limit)
+}
+
+// AllUsage returns recent usage records across principals (admin view).
+func (g *Gateway) AllUsage(ctx context.Context, limit int) ([]domain.ProxyUsageRecord, error) {
+	return g.store.ListProxyUsage(ctx, "", limit)
 }
 
 // AuthenticateKey exposes raw-key verification for transport layers without
@@ -112,6 +139,9 @@ func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) 
 			"model or alias outside client scope", correlation)
 	}
 	if err := g.limiter.allow(key.ID, key.RatePerMin); err != nil {
+		if g.metrics != nil {
+			g.metrics.IncQuotaRejection("client_rate")
+		}
 		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrRateLimitedClient,
 			"client rate limit exceeded", correlation)
 	}
@@ -121,6 +151,9 @@ func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) 
 		return nil, err
 	}
 	if budget.Exhausted {
+		if g.metrics != nil {
+			g.metrics.IncQuotaRejection("budget")
+		}
 		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrBudgetExhausted,
 			"client spend budget exhausted", correlation)
 	}
@@ -154,10 +187,19 @@ func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) 
 			Messages:        messages,
 			MaxOutputTokens: req.MaxOutputTokens,
 		}, credential)
+		if invokeErr == nil {
+			g.maybeRetainContent(ctx, correlation, key, cand, req.Model,
+				messagesText(messages), res.Content, [][]byte{credential})
+		}
 		g.auditAttempt(correlation, key.Principal, req.Model, cand, res, started, attempts, invokeErr)
 		status := "ok"
 		if invokeErr != nil {
 			status = "failed"
+		}
+		if g.metrics != nil {
+			g.metrics.IncRequest(cand.Provider, cand.Model, status)
+			g.metrics.AddTokens(cand.Provider, res.InputTokens, res.OutputTokens, res.CachedTokens)
+			g.metrics.ObserveLatency(cand.Provider, time.Since(started).Milliseconds())
 		}
 		_ = g.accounting.Record(ctx, domain.ProxyUsageRecord{
 			CorrelationID: correlation, Provider: cand.Provider, Model: cand.Model,
@@ -361,6 +403,7 @@ func (g *Gateway) StreamComplete(ctx context.Context, rawKey string, req ChatReq
 		started := time.Now()
 		result := &StreamResult{CorrelationID: correlation, Provider: cand.Provider,
 			Model: cand.Model, Content: strings.Builder{}}
+		var rawOut strings.Builder
 		forwarded := false
 		invokeErr := streamer.InvokeStream(ctx, ports.ProviderInvocationRequest{
 			CorrelationID:   correlation,
@@ -381,9 +424,26 @@ func (g *Gateway) StreamComplete(ctx context.Context, rawKey string, req ChatReq
 			if !forwarded {
 				forwarded = true // failover window closes here (ADR-017)
 			}
+			rawOut.WriteString(ev.Delta)
 			result.Content.WriteString(ev.Delta)
 			return onDelta(ev.Delta)
 		})
+		if invokeErr == nil && g.retainContent {
+			credential2, _, _ := g.registry.CredentialFor(ctx, cand.Provider)
+			if credential2 != nil {
+				g.maybeRetainContent(ctx, correlation, key, cand, req.Model,
+					messagesText(append([]ports.ProxyMessage(nil), req.Messages...)),
+					rawOut.String(), [][]byte{credential2})
+			}
+		}
+		if g.metrics != nil && invokeErr == nil {
+			g.metrics.IncRequest(cand.Provider, cand.Model, "ok")
+			g.metrics.ObserveLatency(cand.Provider, time.Since(started).Milliseconds())
+		}
+		if g.metrics != nil && invokeErr != nil {
+			g.metrics.IncRequest(cand.Provider, cand.Model, "failed")
+			g.metrics.IncUpstreamFailure(cand.Provider)
+		}
 		g.auditAttempt(correlation, key.Principal, req.Model, cand,
 			ports.ProviderInvocationResult{}, started, attempts, invokeErr)
 		status := "ok"
@@ -416,4 +476,42 @@ func (g *Gateway) StreamComplete(ctx context.Context, rawKey string, req ChatReq
 	}
 	g.auditExhausted(correlation, key.Principal, req.Model, attempts)
 	return nil, terminalFrom(lastErr, correlation)
+}
+
+// maybeRetainContent persists the redacted request/response pair when the
+// operator enabled content retention. A single per-record streaming redactor
+// is fed the dispatch-time provider credential plus both texts IN SEQUENCE,
+// so encoded echoes and matches straddling the request/response boundary are
+// scrubbed exactly like session logs are (plan 005 §4.2).
+func (g *Gateway) maybeRetainContent(ctx context.Context, correlation string,
+	key domain.ProxyClientKey, cand ports.RoutingCandidate, alias string,
+	requestText string, responseText string, credentialValues [][]byte) {
+
+	if !g.retainContent {
+		return
+	}
+	redactor := domain.NewRedactor(credentialValues)
+	requestRedacted := string(append(redactor.Write([]byte(requestText)), redactor.Close()...))
+	redactor2 := domain.NewRedactor(credentialValues)
+	responseRedacted := string(append(redactor2.Write([]byte(responseText)), redactor2.Close()...))
+
+	record := domain.ProxyContentRecord{
+		CorrelationID: correlation,
+		Principal:     key.Principal,
+		Provider:      cand.Provider,
+		Model:         cand.Model,
+		Alias:         alias,
+		RequestText:   strings.TrimSpace(requestRedacted),
+		ResponseText:  strings.TrimSpace(responseRedacted),
+	}
+	if err := g.store.CreateProxyContentRecord(ctx, record, g.clock.Now()); err != nil {
+		// Retention must never break the serving path; audit instead.
+		g.auditOne(ctx, "proxy.record_retention_failed",
+			fmt.Sprintf("corr=%s err=%v", correlation, err))
+	}
+}
+
+func redactWithValues(values [][]byte, text string) string {
+	r := domain.NewRedactor(values)
+	return string(append(r.Write([]byte(text)), r.Close()...))
 }

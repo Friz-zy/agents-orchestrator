@@ -98,6 +98,11 @@ type Reader interface {
 	ListProxyClientKeys(ctx context.Context) ([]domain.ProxyClientKey, error)
 	// SpentNano sums recorded usage cost for a principal (Phase 5.3 budgets).
 	SpentNano(ctx context.Context, principal string) (int64, error)
+	// Proxy usage/content views (Phase 5.4). Client scoping is enforced by
+	// callers; the store only filters by principal when told to.
+	ListProxyUsage(ctx context.Context, principal string, limit int) ([]domain.ProxyUsageRecord, error)
+	CreateProxyContentRecord(ctx context.Context, r domain.ProxyContentRecord, createdAt time.Time) error
+	GetProxyContentRecord(ctx context.Context, correlationID string) (domain.ProxyContentRecord, error)
 }
 
 // StateWriter mutates structured state. Update*Status methods use
@@ -127,6 +132,9 @@ type StateWriter interface {
 	RevokeProxyClientKey(ctx context.Context, id string, now time.Time) error
 	// RecordProxyUsage appends one accounting row (append-only by convention).
 	RecordProxyUsage(ctx context.Context, r domain.ProxyUsageRecord, createdAt time.Time) error
+	// CreateProxyContentRecord stores an already-redacted content pair when
+	// operator-enabled retention demands it. Correlation id is unique.
+	CreateProxyContentRecord(ctx context.Context, r domain.ProxyContentRecord, createdAt time.Time) error
 }
 
 // AuditWriter appends an immutable, hash-chained audit event inside the same

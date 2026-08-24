@@ -41,6 +41,7 @@ Usage:
  	agents run                        fast-run: resolve cwd to a project and launch (plans/006)
  	agents proxy providers            provider registry credential states (no secrets)
  	agents proxy keys issue|list|revoke
+ 	agents proxy usage                recent gateway usage records (admin view)
  	                                  gateway client API keys (verifier-only storage;
  	                                  plaintext shown once at issue time)
    agents audit read                 read the audit trail (--project PID scopes it;

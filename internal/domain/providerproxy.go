@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Provider proxy normalized terminal error codes (ROADMAP Phase 5.3). Codes
@@ -73,20 +74,21 @@ func NewProxyTerminalError(code ProxyErrorCode, message, correlationID string) (
 // Token counts are populated only when reported by the upstream; CostEstimated
 // MUST be true whenever authoritative provider confirmation is absent.
 type ProxyUsageRecord struct {
-	CorrelationID    string
-	Provider         string
-	Model            string
-	Alias            string
-	ClientPrincipal  string
-	InputTokens      int64
-	OutputTokens     int64
-	CachedTokens     int64
-	ReasoningTokens  int64
-	LatencyMillis    int64
-	Status           string // "ok" | "failed" | "interrupted" | ...
-	CostEstimateNano int64  // integer nano-units to avoid float drift
-	CostEstimated    bool
-	RetryAttempt     int
+	CorrelationID    string    `json:"correlation_id"`
+	Provider         string    `json:"provider"`
+	Model            string    `json:"model"`
+	Alias            string    `json:"alias,omitempty"`
+	ClientPrincipal  string    `json:"principal"`
+	InputTokens      int64     `json:"input_tokens"`
+	OutputTokens     int64     `json:"output_tokens"`
+	CachedTokens     int64     `json:"cached_tokens,omitempty"`
+	ReasoningTokens  int64     `json:"reasoning_tokens,omitempty"`
+	LatencyMillis    int64     `json:"latency_ms"`
+	Status           string    `json:"status"`    // "ok" | "failed" | "interrupted" | ...
+	CostEstimateNano int64     `json:"cost_nano"` // integer nano-units to avoid float drift
+	CostEstimated    bool      `json:"cost_estimated"`
+	RetryAttempt     int       `json:"attempt"`
+	CreatedAt        time.Time `json:"created_at"`
 }
 
 // ValidateProxyUsageRecord enforces identity and estimate-honesty invariants;
@@ -112,6 +114,35 @@ func ValidateProxyUsageRecord(r ProxyUsageRecord) error {
 		if strings.ContainsRune(s, '\x00') {
 			return errors.New("proxy usage record contains NUL")
 		}
+	}
+	return nil
+}
+
+// ProxyContentRecord is one optionally-retained request/response pair. Both
+// texts MUST already be redacted by the caller using dispatch-time credential
+// values (streaming redactor, chunk-boundary safe) — Validate rejects NUL and
+// enforces the correlation linkage, but cannot verify redaction itself.
+type ProxyContentRecord struct {
+	CorrelationID string
+	Principal     string
+	Provider      string
+	Model         string
+	Alias         string
+	RequestText   string
+	ResponseText  string
+	CreatedAt     time.Time
+}
+
+func ValidateProxyContentRecord(r ProxyContentRecord) error {
+	if strings.TrimSpace(r.CorrelationID) == "" || strings.TrimSpace(r.Principal) == "" ||
+		strings.TrimSpace(r.Provider) == "" || strings.TrimSpace(r.Model) == "" {
+		return errors.New("proxy content record requires correlation id, principal, provider and model")
+	}
+	if strings.ContainsRune(r.RequestText+r.ResponseText, '\x00') {
+		return errors.New("proxy content record contains NUL")
+	}
+	if len(r.RequestText)+len(r.ResponseText) > 1<<20 {
+		return errors.New("proxy content record exceeds size bound")
 	}
 	return nil
 }

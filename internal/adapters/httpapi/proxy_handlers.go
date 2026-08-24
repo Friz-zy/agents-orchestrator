@@ -270,3 +270,57 @@ func messagesFromWire(wire chatCompletionRequest) []ports.ProxyMessage {
 	}
 	return messages
 }
+
+// handleProxyUsage serves GET /v1/usage for a client key: only that
+// principal's records, metadata only (ROADMAP Phase 5.4 client views).
+func (s *Server) handleProxyUsage(w http.ResponseWriter, r *http.Request) {
+	gateway, _ := s.proxy()
+	if gateway == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
+			"provider proxy is not enabled")
+		return
+	}
+	key, err := gateway.AuthenticateKey(r.Context(), bearerKey(r))
+	if err != nil {
+		writeOpenAIError(w, http.StatusUnauthorized, "invalid_request_error", "invalid_api_key",
+			"invalid API key")
+		return
+	}
+	usage, err := gateway.UsageFor(r.Context(), key.Principal, 100)
+	if err != nil {
+		proxyTerminalToHTTP(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": usage})
+}
+
+// handleProxyAdminUsage serves GET /api/v1/proxy/admin/usage — the operator
+// view spanning every principal (single-user local admin model).
+func (s *Server) handleProxyAdminUsage(w http.ResponseWriter, r *http.Request) {
+	gateway, _ := s.proxy()
+	if gateway == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
+			"provider proxy is not enabled")
+		return
+	}
+	limit := 100
+	usage, err := gateway.AllUsage(r.Context(), limit)
+	if err != nil {
+		proxyTerminalToHTTP(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": usage})
+}
+
+// handlePrometheusMetrics renders the opt-in counter registry.
+func (s *Server) handlePrometheusMetrics(w http.ResponseWriter, r *http.Request) {
+	metrics := s.p1.ProxyMetrics
+	if metrics == nil {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	io.WriteString(w, metrics.Render())
+}

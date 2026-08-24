@@ -71,6 +71,9 @@
         "max_request_bytes": {
           "type": "integer"
         },
+        "metrics_enabled": {
+          "type": "boolean"
+        },
         "providers": {
           "items": {
             "$schema": "http://json-schema.org/draft-07/schema#",

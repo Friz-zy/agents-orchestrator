@@ -96,6 +96,7 @@ type Phase1 struct {
 	ProxyRegistry   *application.ProxyRegistry
 	ProxyKeys       *application.ProxyKeyService
 	ProxyGateway    *application.Gateway
+	ProxyMetrics    *application.ProxyMetrics
 }
 
 // Open ensures the data directory exists, opens the SQLite store (running
@@ -217,14 +218,25 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 	p.Continuation = application.NewContinuation(store, ids, clock,
 		p.ReadLogs, p.ListArtifacts)
 	if cfg.Proxy.Enabled {
+		var proxyMetrics *application.ProxyMetrics
+		if cfg.Proxy.MetricsEnabled {
+			proxyMetrics = application.NewProxyMetrics()
+		}
 		registry, rerr := buildProxyRegistry(ctx, store, ids, clock, keyVault, cfg.Proxy)
 		if rerr != nil {
 			return nil, rerr
 		}
 		p.ProxyRegistry = registry
 		p.ProxyKeys = application.NewProxyKeyService(store, ids, clock)
+		p.ProxyMetrics = proxyMetrics
 		p.ProxyGateway = application.NewGateway(store, ids, clock, p.ProxyKeys, registry,
 			application.NewAccounting(store, clock))
+		if cfg.Proxy.RetainContent {
+			p.ProxyGateway.EnableContentRetention()
+		}
+		if p.ProxyMetrics != nil {
+			p.ProxyGateway.AttachMetrics(p.ProxyMetrics)
+		}
 	}
 	return p, nil
 }

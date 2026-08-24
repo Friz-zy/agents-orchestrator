@@ -44,6 +44,8 @@ type ProxyConfig struct {
 	// RetainContent is opt-in full prompt/response retention; the default
 	// retains redacted metadata only (ADR-017 retention defaults).
 	RetainContent bool `yaml:"retain_content,omitempty" json:"retain_content,omitempty"`
+	// MetricsEnabled exposes the opt-in Prometheus /metrics endpoint.
+	MetricsEnabled bool `yaml:"metrics_enabled,omitempty" json:"metrics_enabled,omitempty"`
 }
 
 // ProxyProviderConfig describes one upstream connection. CredentialRef points

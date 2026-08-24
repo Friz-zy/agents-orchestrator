@@ -158,7 +158,11 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   interrupted-stream контракт), append-only proxy_usage (миграция v9),
   бюджеты budget_nano с pre-dispatch проверкой; ceilings задокументированы
   (pricing-каталоги и provider-side квоты — следующие шаги).
-- Эпик продолжается стадиями 5.4–5.5 как отдельные фазы: 5.1 provider
+- **17. Proxy Stage 5.4 — выполнен**: opt-in retention с redaction
+  dispatch-креденшелов (миграция v10), /v1/usage + admin usage view +
+  `agents proxy usage`, opt-in Prometheus /metrics с bounded labels,
+  docs/RUNBOOKS.md.
+- Эпик продолжается стадией 5.5 (MCP gateway) как отдельной фазой. 5.1 provider
   registry+credentials, 5.2 client API+keys, 5.3 routing/accounting,
   5.4 records/metrics, 5.5 MCP gateway.
 - **14. Proxy Stage 5.1 — выполнен**: ветка stage51-openaicompat-wip слита;

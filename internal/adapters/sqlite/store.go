@@ -904,3 +904,111 @@ UPDATE proxy_client_keys SET status='revoked', revoked_at=? WHERE id=? AND statu
 	}
 	return nil
 }
+
+// listUsageRows scans up to limit usage rows, newest first, optionally scoped
+// to one principal (empty = all, for the administrator view).
+func listUsageRows(ctx context.Context, q queryer, principal string, limit int) ([]domain.ProxyUsageRecord, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows *sql.Rows
+	var err error
+	if principal == "" {
+		rows, err = q.QueryContext(ctx, `
+SELECT correlation_id, principal, provider, model, alias, status, input_tokens, output_tokens,
+       cached_tokens, latency_ms, cost_nano, cost_estimated, attempt, created_at
+FROM proxy_usage ORDER BY seq DESC LIMIT ?`, limit)
+	} else {
+		rows, err = q.QueryContext(ctx, `
+SELECT correlation_id, principal, provider, model, alias, status, input_tokens, output_tokens,
+       cached_tokens, latency_ms, cost_nano, cost_estimated, attempt, created_at
+FROM proxy_usage WHERE principal = ? ORDER BY seq DESC LIMIT ?`, principal, limit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list proxy usage: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.ProxyUsageRecord{}
+	for rows.Next() {
+		var r domain.ProxyUsageRecord
+		var estimated int
+		var createdAt string
+		if err := rows.Scan(&r.CorrelationID, &r.ClientPrincipal, &r.Provider, &r.Model,
+			&r.Alias, &r.Status, &r.InputTokens, &r.OutputTokens, &r.CachedTokens,
+			&r.LatencyMillis, &r.CostEstimateNano, &estimated, &r.RetryAttempt, &createdAt); err != nil {
+			return nil, fmt.Errorf("sqlite: scan proxy usage: %w", err)
+		}
+		r.CostEstimated = estimated == 1
+		r.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ListProxyUsage returns recent usage records; empty principal spans all.
+func (s *Store) ListProxyUsage(ctx context.Context, principal string, limit int) ([]domain.ProxyUsageRecord, error) {
+	return listUsageRows(ctx, s.db, principal, limit)
+}
+
+func (t *txn) ListProxyUsage(ctx context.Context, principal string, limit int) ([]domain.ProxyUsageRecord, error) {
+	return listUsageRows(ctx, t.db, principal, limit)
+}
+
+// CreateProxyContentRecord stores one already-redacted content pair. The
+// unique correlation id makes retries idempotent at the schema level.
+// GetProxyContentRecord loads one retained pair by correlation id.
+func (s *Store) GetProxyContentRecord(ctx context.Context, correlationID string) (domain.ProxyContentRecord, error) {
+	var r domain.ProxyContentRecord
+	var createdAt string
+	err := s.db.QueryRowContext(ctx, `
+SELECT correlation_id, principal, provider, model, COALESCE(alias,''), request_text, response_text, created_at
+FROM proxy_records WHERE correlation_id = ?`, correlationID).
+		Scan(&r.CorrelationID, &r.Principal, &r.Provider, &r.Model, &r.Alias,
+			&r.RequestText, &r.ResponseText, &createdAt)
+	if err != nil {
+		return domain.ProxyContentRecord{}, mapQueryErr(err, "proxy content record")
+	}
+	r.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	return r, nil
+}
+
+// CreateProxyContentRecord stores one already-redacted content pair via a
+// transaction; correlation id is unique so retries are idempotent.
+func (s *Store) CreateProxyContentRecord(ctx context.Context, r domain.ProxyContentRecord, createdAt time.Time) error {
+	return s.Atomic(ctx, func(tx ports.Tx) error {
+		return tx.CreateProxyContentRecord(ctx, r, createdAt)
+	})
+}
+
+func (t *txn) GetProxyContentRecord(ctx context.Context, correlationID string) (domain.ProxyContentRecord, error) {
+	var r domain.ProxyContentRecord
+	var createdAt string
+	err := t.db.QueryRowContext(ctx, `
+SELECT correlation_id, principal, provider, model, COALESCE(alias,''), request_text, response_text, created_at
+FROM proxy_records WHERE correlation_id = ?`, correlationID).
+		Scan(&r.CorrelationID, &r.Principal, &r.Provider, &r.Model, &r.Alias,
+			&r.RequestText, &r.ResponseText, &createdAt)
+	if err != nil {
+		return domain.ProxyContentRecord{}, mapQueryErr(err, "proxy content record")
+	}
+	r.CreatedAt, _ = time.Parse(time.RFC3339Nano, createdAt)
+	return r, nil
+}
+
+// CreateProxyContentRecord persists one already-redacted content pair inside
+// the transaction.
+func (t *txn) CreateProxyContentRecord(ctx context.Context, r domain.ProxyContentRecord, createdAt time.Time) error {
+	if err := domain.ValidateProxyContentRecord(r); err != nil {
+		return mapExecErr(fmt.Errorf("invalid proxy content record: %w", err), "proxy content record")
+	}
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO proxy_records (correlation_id, principal, provider, model, alias, request_text, response_text, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(correlation_id) DO NOTHING`,
+		r.CorrelationID, r.Principal, r.Provider, r.Model, r.Alias,
+		r.RequestText, r.ResponseText, createdAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return mapExecErr(err, "proxy content record")
+	}
+	return nil
+}
