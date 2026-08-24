@@ -84,6 +84,9 @@ func validateRun(r RunConfig) error {
 			return fmt.Errorf("default_profile %q does not reference a defined profile", r.DefaultProfile)
 		}
 	}
+	if r.HistoryTailLimit < 0 || r.HistoryTailLimit > domain.MaxHistoryTailBytes {
+		return fmt.Errorf("history_tail_limit %d out of range [0, %d]", r.HistoryTailLimit, domain.MaxHistoryTailBytes)
+	}
 	return nil
 }
 

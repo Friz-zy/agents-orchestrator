@@ -124,9 +124,13 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   tie-break по id), dynamic projects через RegisterProject с аудитом,
   авто-создание задачи (triage→ready→running), конфиг-профили `run.profiles`
   (strict decode + schema regen), запуск только через StartSession; аудит
-  `run.resolved`. Явные границы: continuation/HistoryBundle, интерактивный
-  выбор профиля по умолчанию и per-profile runners НЕ реализованы (см.
-  ROADMAP).
+  `run.resolved`.
+- **7. Continuation/HistoryBundle — выполнено (ADR-013)**: `--continue`
+  [--global], immutable history_bundles (миграция v7, триггеры insert-only),
+  доставка финальным argv-элементом (данные, не код), bounds 16K/64K через
+  `history_tail_limit`; e2e с доказательством redaction.
+- Остатки Fast Run: интерактивный выбор профиля по умолчанию и per-profile
+  runners НЕ реализованы (см. ROADMAP).
 
 ### Фаза 6 — CLI Agent Adapter через coder/agentapi — выполнена
 

@@ -117,6 +117,20 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Continuation History (`agents run --continue`, ADR-013)
+
+- **Selection**: newest terminal session with readable logs in the discovered
+  project; `--global` widens across projects; actionable error otherwise.
+  `--continue` rejects `--task` and interactive tmux profiles.
+- **Delivery contract**: bounded redacted log tail + request travel as the
+  FINAL argv element — recorded immutably in the successor snapshot. Profiles
+  must treat that argument as data, not code.
+- **Immutable record**: insert-only `history_bundles` table (migration v7)
+  with DB triggers rejecting UPDATE/DELETE and a UNIQUE target constraint;
+  bounds default 16 KiB / cap 64 KiB via `run.history_tail_limit`.
+- **Redaction inherited by construction**: bundles are built only from stored
+  redacted logs; e2e proves no plaintext secret reaches successor logs.
+
 ## CLI Agent Adapter (coder/agentapi, ADR-012)
 
 - **`agent_type` profiles**: `agents run` launches coding CLIs (claude, codex,

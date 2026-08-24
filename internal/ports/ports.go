@@ -88,6 +88,10 @@ type Reader interface {
 	ListApprovals(ctx context.Context, sessionID domain.ID) ([]domain.Approval, error)
 	ListArtifacts(ctx context.Context, sessionID domain.ID) ([]domain.Artifact, error)
 	ListActiveSessions(ctx context.Context) ([]domain.Session, error)
+	// ListRecentSessions returns up to limit most-recently-created sessions,
+	// newest first. When projectID is empty the listing spans all projects
+	// (fast-run --continue global fallback).
+	ListRecentSessions(ctx context.Context, projectID domain.ID, limit int) ([]domain.Session, error)
 }
 
 // StateWriter mutates structured state. Update*Status methods use
@@ -108,6 +112,9 @@ type StateWriter interface {
 	CreateApproval(ctx context.Context, a domain.Approval) error
 	UpdateApproval(ctx context.Context, id domain.ID, to domain.ApprovalStatus, actor, comment string, decidedAt time.Time) error
 	CreateArtifact(ctx context.Context, a domain.Artifact) error
+	// CreateHistoryBundle persists an immutable continuation handoff record
+	// (ADR-013). Updates and deletes are rejected by database triggers.
+	CreateHistoryBundle(ctx context.Context, b domain.HistoryBundle) error
 }
 
 // AuditWriter appends an immutable, hash-chained audit event inside the same

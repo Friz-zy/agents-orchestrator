@@ -30,15 +30,15 @@ func TestMigrateIdempotent(t *testing.T) {
 	s := newTestStore(t)
 	ctx := context.Background()
 
-	if v, err := s.SchemaVersion(ctx); err != nil || v != 6 {
-		t.Fatalf("schema version = %d err=%v, want 6", v, err)
+	if v, err := s.SchemaVersion(ctx); err != nil || v != 7 {
+		t.Fatalf("schema version = %d err=%v, want 7", v, err)
 	}
 	// Re-running migrate on the same store is a no-op and must not error.
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatalf("second Migrate: %v", err)
 	}
-	if v, _ := s.SchemaVersion(ctx); v != 6 {
-		t.Fatalf("schema version after re-migrate = %d, want 6", v)
+	if v, _ := s.SchemaVersion(ctx); v != 7 {
+		t.Fatalf("schema version after re-migrate = %d, want 7", v)
 	}
 }
 

@@ -13,7 +13,9 @@
 package domain
 
 import (
+	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -202,6 +204,59 @@ type ExecutionSnapshot struct {
 	ExecutionMode ExecutionMode     // empty means isolated_worktree (legacy rows)
 	ToolMetadata  map[string]string // auxiliary tool facts (e.g. agentapi version/port); never secret material
 	CreatedAt     time.Time
+}
+
+// HistoryBundle is an immutable, insert-only handoff record produced by
+// `agents run --continue` (ADR-013). It carries only redacted, bounded source
+// material: the successor request text and a bounded tail of the source
+// session's already-redacted logs. Plaintext secrets, raw argv and raw
+// environment are prohibited here by construction and by validation.
+type HistoryBundle struct {
+	ID              ID
+	ProjectID       ID
+	SourceSessionID ID
+	TargetSessionID ID
+	RequestText     string
+	LogTail         string
+	LogTailBytes    int
+	ArtifactCount   int
+	CreatedAt       time.Time
+}
+
+const (
+	// MaxHistoryTailBytes is the hard cap for a bundle log tail regardless of
+	// configuration.
+	MaxHistoryTailBytes = 64 * 1024
+	// DefaultHistoryTailBytes is the configured default tail size.
+	DefaultHistoryTailBytes = 16 * 1024
+)
+
+// ValidateHistoryBundle enforces the redaction-adjacent bounds of ADR-013:
+// non-empty identity fields, bounded tail size, and no NUL bytes anywhere
+// user-visible. TargetSessionID is assigned at persist time and may be empty
+// for a freshly built bundle; callers that persist MUST check it themselves.
+func ValidateHistoryBundle(b HistoryBundle) error {
+	if b.ID == "" || b.ProjectID == "" || b.SourceSessionID == "" {
+		return ErrEmptyID
+	}
+	if strings.TrimSpace(b.RequestText) == "" {
+		return errors.New("domain: history bundle request text is empty")
+	}
+	if len(b.LogTail) == 0 {
+		return errors.New("domain: history bundle log tail is empty")
+	}
+	if len(b.LogTail) > MaxHistoryTailBytes || b.LogTailBytes > MaxHistoryTailBytes {
+		return fmt.Errorf("domain: history bundle tail exceeds %d bytes", MaxHistoryTailBytes)
+	}
+	for _, s := range []string{b.RequestText, b.LogTail} {
+		if strings.ContainsRune(s, '\x00') {
+			return errors.New("domain: history bundle contains NUL")
+		}
+	}
+	if b.LogTailBytes != len(b.LogTail) {
+		return errors.New("domain: history bundle tail byte count mismatch")
+	}
+	return nil
 }
 
 // LogEntry is an immutable redacted log chunk. Offset is monotonic per session.

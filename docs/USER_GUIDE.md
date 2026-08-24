@@ -363,8 +363,25 @@ Behavior:
   an executed command. Execution always goes through the same StartSession
   policy/snapshot/audit path as explicit sessions.
 
-Not yet implemented (see ROADMAP): continuation with imported history
-(`--continue`), per-profile runners, provider/model references.
+### Continuation (`agents run --continue`)
+
+```bash
+agents run --data-dir ./data --continue "summarize what happened"
+agents run --data-dir ./data --continue --global "and then"
+```
+
+The newest terminal session of the discovered project (or any project with
+`--global`) provides a bounded, already-redacted context tail delivered to the
+agent as the final argument, together with your new request. An immutable
+bundle links source and successor sessions.
+
+**Important**: the final profile argument is DATA. Do not point continuation
+profiles at templates that execute it as code (e.g. `["sh", "-c"]`); choose
+prompt-taking commands or echo-style wrappers instead. Size is controlled by
+`run.history_tail_limit` (default 16384 bytes, hard cap 65536).
+
+Not yet implemented (see ROADMAP): per-profile runners, provider/model
+references.
 
 ### CLI-agent profiles (coder/agentapi)
 

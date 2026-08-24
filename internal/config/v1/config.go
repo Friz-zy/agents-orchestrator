@@ -87,6 +87,10 @@ type RunProfile struct {
 type RunConfig struct {
 	DefaultProfile string                `yaml:"default_profile,omitempty" json:"default_profile,omitempty"`
 	Profiles       map[string]RunProfile `yaml:"profiles,omitempty" json:"profiles,omitempty"`
+	// HistoryTailLimit bounds the redacted log tail delivered by
+	// `agents run --continue` (ADR-013), in bytes. Default 16384; hard cap
+	// 65536.
+	HistoryTailLimit int `yaml:"history_tail_limit,omitempty" json:"history_tail_limit,omitempty"`
 }
 
 // Default returns a valid v1 Config suitable as the generated example.

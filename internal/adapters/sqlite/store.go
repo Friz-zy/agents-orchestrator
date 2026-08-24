@@ -677,3 +677,63 @@ func validateToolMetadata(meta map[string]string) error {
 	}
 	return nil
 }
+
+// listRecentSessions returns up to limit newest sessions (any status), newest
+// first, optionally scoped to one project. Empty projectID spans all projects.
+func listRecentSessions(ctx context.Context, q queryer, projectID domain.ID, limit int) ([]domain.Session, error) {
+	if limit <= 0 {
+		limit = 1
+	}
+	var rows *sql.Rows
+	var err error
+	if projectID == "" {
+		rows, err = q.QueryContext(ctx,
+			`SELECT id FROM sessions ORDER BY created_at DESC, id DESC LIMIT ?`, limit)
+	} else {
+		rows, err = q.QueryContext(ctx,
+			`SELECT id FROM sessions WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+			string(projectID), limit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list recent sessions: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.Session{}
+	for rows.Next() {
+		var id domain.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("sqlite: scan session id: %w", err)
+		}
+		s, err := getSessionRow(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, s)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListRecentSessions(ctx context.Context, projectID domain.ID, limit int) ([]domain.Session, error) {
+	return listRecentSessions(ctx, s.db, projectID, limit)
+}
+
+func (t *txn) ListRecentSessions(ctx context.Context, projectID domain.ID, limit int) ([]domain.Session, error) {
+	return listRecentSessions(ctx, t.db, projectID, limit)
+}
+
+// CreateHistoryBundle inserts the immutable handoff record. Updates and
+// deletes are rejected by database triggers; this method is insert-only.
+func (t *txn) CreateHistoryBundle(ctx context.Context, b domain.HistoryBundle) error {
+	if err := domain.ValidateHistoryBundle(b); err != nil {
+		return mapExecErr(fmt.Errorf("invalid history bundle: %w", err), "history bundle")
+	}
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO history_bundles (id, project_id, source_session_id, target_session_id, request_text, log_tail, log_tail_bytes, artifact_count, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		string(b.ID), string(b.ProjectID), string(b.SourceSessionID), string(b.TargetSessionID),
+		b.RequestText, b.LogTail, b.LogTailBytes, b.ArtifactCount, b.CreatedAt.Format(time.RFC3339Nano))
+	if err != nil {
+		return mapExecErr(err, "history bundle")
+	}
+	return nil
+}

@@ -89,6 +89,7 @@ type Phase1 struct {
 	AttachSession   *application.AttachSession
 	Secrets         *application.SecretManager
 	Run             *application.FastRun
+	Continuation    *application.Continuation
 }
 
 // Open ensures the data directory exists, opens the SQLite store (running
@@ -198,6 +199,8 @@ func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
 	}
 	p.Run = application.NewFastRun(store, ids, clock, canon, workspace.New(),
 		p.RegisterProject, p.CreateTask, p.TransitionTask)
+	p.Continuation = application.NewContinuation(store, ids, clock,
+		p.ReadLogs, p.ListArtifacts)
 	return p, nil
 }
 

@@ -70,6 +70,14 @@ func runRun(args []string, dataDir string) {
 		fatal("run: interactive profiles require --mode current (isolated worktrees are cleaned up on completion)")
 	}
 
+	continueMode := fs.values["continue"] == "true"
+	if continueMode && mustFlagOrEmpty(fs, "task") != "" {
+		fatal("run: --continue cannot be combined with --task")
+	}
+	if continueMode && profile.Interactive {
+		fatal("run: --continue is not available for interactive tmux profiles")
+	}
+
 	var toolMetadata map[string]string
 	argv := append(append([]string(nil), profile.Command...), request)
 	var agentAPIPort int
@@ -96,6 +104,28 @@ func runRun(args []string, dataDir string) {
 		fatal("%v", err)
 	}
 
+	var continuationResult *application.ContinuationResult
+	if continueMode {
+		built, err := p1.Continuation.Build(context.Background(), application.BuildContinuationInput{
+			ProjectID:   resolved.Project.ID,
+			Global:      fs.values["global"] == "true",
+			Actor:       actorOrLocal(actor),
+			RequestText: request,
+			TailLimit:   historyTailLimit(cfg),
+		})
+		if err != nil {
+			fatal("%v", err)
+		}
+		continuationResult = &built
+		// ADR-013 delivery contract: the prompt (bounded redacted history +
+		// request) is the FINAL argv element.
+		argv[len(argv)-1] = built.Prompt
+	}
+
+	if continuationResult != nil {
+		fmt.Printf("history: %d bytes from %s (artifacts %d)\n",
+			continuationResult.LogTailBytes, continuationResult.SourceSessionID, continuationResult.ArtifactCount)
+	}
 	secretsFlag, _ := fs.get("secret")
 	started, err := p1.StartSession.Execute(context.Background(), application.StartSessionInput{
 		TaskID:        resolved.Task.ID,
@@ -119,10 +149,24 @@ func runRun(args []string, dataDir string) {
 		fmt.Printf("\nInteractive session is running. Attach with:\n")
 		fmt.Printf("  agents session attach --data-dir %s --id %s\n", dataDir, started.Session.ID)
 	}
+	if continuationResult != nil {
+		if err := p1.Continuation.Persist(context.Background(), *continuationResult, started.Session.ID); err != nil {
+			fatal("run: persist history bundle: %v", err)
+		}
+	}
 	if profile.AgentType != "" && agentAPIPort > 0 {
 		fmt.Printf("  agentapi (%s %s): http://127.0.0.1:%d  attach: agentapi attach --url localhost:%d\n",
 			profile.AgentType, profile.AgentAPIVersion, agentAPIPort, agentAPIPort)
 	}
+}
+
+// historyTailLimit resolves the configured continuation tail size with the
+// domain default and hard cap.
+func historyTailLimit(cfg v1.Config) int {
+	if cfg.Run.HistoryTailLimit > 0 {
+		return cfg.Run.HistoryTailLimit
+	}
+	return 16384 // domain.DefaultHistoryTailBytes
 }
 
 // freeLoopbackPort reserves an ephemeral loopback port for the external
@@ -183,6 +227,7 @@ func splitRunArgs(args []string) (string, *flagSet) {
 	known := map[string]bool{
 		"project": true, "task": true, "profile": true,
 		"mode": true, "actor": true, "isolated": true, "secret": true,
+		"continue": true, "global": true,
 	}
 	var words []string
 	for i := 0; i < len(args); i++ {
