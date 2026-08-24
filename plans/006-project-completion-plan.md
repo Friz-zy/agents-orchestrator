@@ -115,15 +115,13 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
 
 ### Фаза 4 — Fast Run CLI ядро (топ роадмапа)
 
-- ADR-011: resolution текущего пути, dynamic projects, режимы
-  current/isolated worktree, HistoryBundle-границы.
-- Config v1: опциональное поле execution profiles (additive, schema regen).
-- Discovery: canonicalize cwd → longest-match ресурса → dynamic project +
-  audit; авто-создание задачи из запроса; snapshot/audit поля режима.
-- Non-interactive запуск через shell runner; interactive — через tmux-профиль
-  с возвратом attach-инструкций (PTY-эмуляция не вводится).
-- Continuation/HistoryBundle и provider/model ссылки профилей — при
-  недостатке ёмкости честно остаются незавершёнными (не имитируются).
+Статус выполнения (по частям):
+- **4a. Режимы исполнения (ADR-011) — выполнено**: ExecutionMode в snapshot
+  (миграция v5), current_worktree с symlink-safe ValidateDir и без
+  провижининга/очистки, CLI `session start --mode current|isolated`, тесты
+  engine + e2e.
+- **4b. Команда `agents run`** — discovery/dynamic projects/profiles/
+  HistoryBundle: следующий шаг (см. Фазу 5 ниже для agentapi).
 
 ### Фаза 5 — CLI Agent Adapter через coder/agentapi
 

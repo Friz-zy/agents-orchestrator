@@ -225,10 +225,16 @@ type RunnerCompletion interface {
 }
 
 // WorktreeProvisioner provisions an isolated git worktree (ADR-006, ADR-008).
-// Phase 2 implements the provisioner.
+// Phase 2 implements the provisioner. It also validates operator-owned
+// directories for current-worktree execution (ADR-011): validation must be
+// symlink-safe and must never follow a swapped path component.
 type WorktreeProvisioner interface {
 	Provision(ctx context.Context, request WorktreeRequest) (string, error)
 	Cleanup(ctx context.Context, path string) error
+	// ValidateDir asserts that path is an existing, real directory usable as a
+	// current-worktree execution root. Implementations fail closed on symlinks,
+	// non-directories, or unreachable paths.
+	ValidateDir(ctx context.Context, path string) error
 }
 
 type WorktreeRequest struct {

@@ -47,14 +47,15 @@ type SecretBinding struct {
 	Ref  domain.SecretRef
 }
 type StartSessionInput struct {
-	TaskID      domain.ID
-	Actor       string
-	Argv        []string
-	BaseRef     string
-	Branch      string
-	Environment []string
-	Secrets     []SecretBinding
-	Artifacts   []string
+	TaskID        domain.ID
+	Actor         string
+	Argv          []string
+	BaseRef       string
+	Branch        string
+	Environment   []string
+	Secrets       []SecretBinding
+	Artifacts     []string
+	ExecutionMode string // "", "isolated_worktree" (default) or "current_worktree" (ADR-011)
 }
 type StartSessionResult struct {
 	Session  domain.Session
@@ -70,6 +71,11 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 	if len(in.Argv) == 0 || strings.TrimSpace(in.Argv[0]) == "" {
 		return StartSessionResult{}, fmt.Errorf("start session: argv is required")
 	}
+	executionMode, err := domain.NormalizeExecutionMode(domain.ExecutionMode(in.ExecutionMode))
+	if err != nil {
+		return StartSessionResult{}, fmt.Errorf("start session: %w", err)
+	}
+	in.ExecutionMode = string(executionMode)
 	if in.BaseRef == "" {
 		in.BaseRef = "HEAD"
 	}
@@ -160,7 +166,7 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 			refs = append(refs, b.Ref)
 			envNames = append(envNames, b.Name)
 		}
-		snap := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapRaw)), SessionID: session.ID, RunnerType: uc.runner.Type(), ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: envNames, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUser, CreatedAt: now}
+		snap := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapRaw)), SessionID: session.ID, RunnerType: uc.runner.Type(), ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: envNames, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUser, ExecutionMode: executionMode, CreatedAt: now}
 		if err := tx.CreateSession(ctx, session); err != nil {
 			return err
 		}
@@ -224,19 +230,43 @@ func (uc *StartSession) StartExisting(ctx context.Context, sessionID domain.ID, 
 }
 
 func (uc *StartSession) launch(ctx context.Context, session domain.Session, snapshot domain.ExecutionSnapshot, actor string, bindings []SecretBinding) (result StartSessionResult, err error) {
-	if err := uc.transition(ctx, session.ID, domain.SessionStatusStarting, actor, "session.starting", "worktree provisioning started"); err != nil {
+	mode, err := domain.NormalizeExecutionMode(snapshot.ExecutionMode)
+	if err != nil {
+		return StartSessionResult{}, fmt.Errorf("start session: %w", err)
+	}
+	snapshot.ExecutionMode = mode
+	currentMode := mode == domain.ExecutionModeCurrent
+
+	startDetail := "worktree provisioning started"
+	if currentMode {
+		startDetail = "current worktree execution"
+	}
+	if err := uc.transition(ctx, session.ID, domain.SessionStatusStarting, actor, "session.starting", startDetail); err != nil {
 		return StartSessionResult{}, err
 	}
-	worktreePath, err := uc.worktrees.Provision(ctx, ports.WorktreeRequest{Repository: snapshot.ResourceRef, BaseRef: snapshot.BaseRef, Branch: snapshot.Branch, SessionID: session.ID})
-	if err != nil {
-		_ = uc.fail(ctx, session.ID, actor, "worktree provisioning failed")
-		// Worktree adapters may receive repository-controlled diagnostics. Do not
-		// return them across this boundary before the spawn-time redactor exists.
-		return StartSessionResult{}, fmt.Errorf("start session: provision worktree")
+	worktreePath := ""
+	if currentMode {
+		// Current-worktree mode runs inside the operator-owned resource
+		// directory (ADR-011). Validation is symlink-safe and fail-closed; no
+		// provisioning and no cleanup ever touch that tree.
+		if err := uc.worktrees.ValidateDir(ctx, snapshot.ResourceRef); err != nil {
+			_ = uc.fail(ctx, session.ID, actor, "current worktree validation failed")
+			return StartSessionResult{}, fmt.Errorf("start session: validate execution dir")
+		}
+		worktreePath = snapshot.ResourceRef
+	} else {
+		provisioned, err := uc.worktrees.Provision(ctx, ports.WorktreeRequest{Repository: snapshot.ResourceRef, BaseRef: snapshot.BaseRef, Branch: snapshot.Branch, SessionID: session.ID})
+		if err != nil {
+			_ = uc.fail(ctx, session.ID, actor, "worktree provisioning failed")
+			// Worktree adapters may receive repository-controlled diagnostics. Do not
+			// return them across this boundary before the spawn-time redactor exists.
+			return StartSessionResult{}, fmt.Errorf("start session: provision worktree")
+		}
+		worktreePath = provisioned
 	}
 	async := false
 	defer func() {
-		if !async {
+		if !async && !currentMode {
 			_ = uc.worktrees.Cleanup(context.Background(), worktreePath)
 		}
 	}()
@@ -280,7 +310,7 @@ func (uc *StartSession) launch(ctx context.Context, session domain.Session, snap
 	}
 	if uc.runner.Type() == domain.RunnerTypeTmux {
 		async = true
-		return uc.launchTmux(ctx, session, snapshot, actor, worktreePath, env, values, stdout, stderr, onLog, onStarted)
+		return uc.launchTmux(ctx, session, snapshot, actor, worktreePath, env, values, stdout, stderr, onLog, onStarted, !currentMode)
 	}
 	runResult, runErr := uc.runner.Run(ctx, ports.RunRequest{SessionID: session.ID, Argv: snapshot.Command, Dir: worktreePath, Environment: env, Timeout: uc.timeout, OnStarted: onStarted, OnLog: onLog})
 	if e := uc.logs.Append(ctx, session.ID, "stdout", stdout.Close()); e != nil && runErr == nil {
@@ -326,13 +356,17 @@ func (uc *StartSession) launch(ctx context.Context, session domain.Session, snap
 // runtime metadata has been durably registered. Completion remains supervised
 // in-process when available; bootstrap reconciliation handles a later CLI
 // process observing a retained terminal pane.
-func (uc *StartSession) launchTmux(ctx context.Context, session domain.Session, snapshot domain.ExecutionSnapshot, actor, worktreePath string, env []string, values [][]byte, stdout, stderr *domain.Redactor, onLog func(string, []byte) error, onStarted func(domain.SessionRuntime) error) (StartSessionResult, error) {
+func (uc *StartSession) launchTmux(ctx context.Context, session domain.Session, snapshot domain.ExecutionSnapshot, actor, worktreePath string, env []string, values [][]byte, stdout, stderr *domain.Redactor, onLog func(string, []byte) error, onStarted func(domain.SessionRuntime) error, cleanupWorktree bool) (StartSessionResult, error) {
 	started := make(chan error, 1)
 	var once sync.Once
 	signalStarted := func(err error) { once.Do(func() { started <- err }) }
 	go func() {
 		defer zeroAll(values)
-		defer func() { _ = uc.worktrees.Cleanup(context.Background(), worktreePath) }()
+		defer func() {
+			if cleanupWorktree {
+				_ = uc.worktrees.Cleanup(context.Background(), worktreePath)
+			}
+		}()
 		startedCallback := func(runtime domain.SessionRuntime) error {
 			err := onStarted(runtime)
 			signalStarted(err)

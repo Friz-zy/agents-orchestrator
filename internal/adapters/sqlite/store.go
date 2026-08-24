@@ -305,10 +305,10 @@ func (t *txn) CreateSnapshot(ctx context.Context, snap domain.ExecutionSnapshot)
 		return fmt.Errorf("sqlite: marshal artifact paths: %w", err)
 	}
 	_, err = t.db.ExecContext(ctx, `
-INSERT INTO snapshots (id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO snapshots (id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, execution_mode, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		string(snap.ID), string(snap.SessionID), string(snap.RunnerType),
-		snap.ResourceRef, string(refs), string(command), string(env), snap.BaseRef, snap.Branch, snap.Policy, string(artifacts), snap.CreatedAt.Format(time.RFC3339Nano))
+		snap.ResourceRef, string(refs), string(command), string(env), snap.BaseRef, snap.Branch, snap.Policy, string(artifacts), string(snap.ExecutionMode), snap.CreatedAt.Format(time.RFC3339Nano))
 	if err != nil {
 		return mapExecErr(err, "snapshot")
 	}
@@ -508,14 +508,19 @@ FROM resources WHERE project_id = ? ORDER BY created_at ASC`, string(projectID))
 
 func getSnapshotRow(ctx context.Context, q queryer, sessionID domain.ID) (domain.ExecutionSnapshot, error) {
 	var snap domain.ExecutionSnapshot
-	var refs, command, environment, artifactPaths string
+	var refs, command, environment, artifactPaths, executionMode string
 	var createdAt string
 	err := q.QueryRowContext(ctx, `
-SELECT id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, created_at
+SELECT id, session_id, runner_type, resource_ref, secret_refs, command_argv, environment_names, base_ref, branch, policy_decision, artifact_paths, execution_mode, created_at
 FROM snapshots WHERE session_id = ?`, string(sessionID)).
-		Scan(&snap.ID, &snap.SessionID, &snap.RunnerType, &snap.ResourceRef, &refs, &command, &environment, &snap.BaseRef, &snap.Branch, &snap.Policy, &artifactPaths, &createdAt)
+		Scan(&snap.ID, &snap.SessionID, &snap.RunnerType, &snap.ResourceRef, &refs, &command, &environment, &snap.BaseRef, &snap.Branch, &snap.Policy, &artifactPaths, &executionMode, &createdAt)
 	if err != nil {
 		return domain.ExecutionSnapshot{}, mapQueryErr(err, "snapshot")
+	}
+	// Legacy rows predate explicit modes; empty means isolated worktree.
+	snap.ExecutionMode = domain.ExecutionMode(executionMode)
+	if normalized, normErr := domain.NormalizeExecutionMode(snap.ExecutionMode); normErr == nil {
+		snap.ExecutionMode = normalized
 	}
 	if refs != "" {
 		_ = json.Unmarshal([]byte(refs), &snap.SecretRefs)

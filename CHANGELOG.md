@@ -117,6 +117,19 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Execution Modes (ADR-011)
+
+- **`current_worktree` execution mode**: sessions can run inside the canonical
+  project resource directory via `session start --mode current` (aliases:
+  `isolated`). No provisioning, no cleanup of the operator's tree; the mode is
+  recorded in the immutable snapshot and in audit.
+- **Symlink-safe validation** (`WorktreeProvisioner.ValidateDir`): O_NOFOLLOW
+  component walk fails closed on missing paths, files, traversal, or swapped
+  components before any spawn.
+- **Snapshot migration v5**: `execution_mode` column; legacy rows read back as
+  isolated worktree.
+- Isolated worktree semantics are unchanged and remain the default.
+
 ## Vault CLI
 
 - **`agents vault put|rotate`**: store or rotate a project-scoped secret with

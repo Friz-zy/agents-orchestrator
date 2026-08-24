@@ -168,3 +168,46 @@ func validateSessionID(id string) error {
 	}
 	return nil
 }
+
+// ValidateDir asserts that path resolves to a real directory with no symlink
+// components, using the same O_NOFOLLOW walk as artifact collection (ADR-011:
+// current-worktree execution must fail closed on swapped components).
+func (p *Provisioner) ValidateDir(_ context.Context, path string) error {
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return fmt.Errorf("worktree: execution dir must be canonical and absolute")
+	}
+	root, err := os.Open("/")
+	if err != nil {
+		return fmt.Errorf("worktree: open root: %w", err)
+	}
+	defer root.Close()
+	dirFD := int(root.Fd())
+	components := strings.Split(strings.TrimPrefix(path, string(filepath.Separator)), string(filepath.Separator))
+	for i, component := range components {
+		if component == "" || component == "." || component == ".." {
+			return fmt.Errorf("worktree: invalid path component %q", component)
+		}
+		flags := syscall.O_RDONLY | syscall.O_CLOEXEC | syscall.O_NOFOLLOW
+		if i < len(components)-1 {
+			flags |= syscall.O_DIRECTORY
+		}
+		fd, err := syscall.Openat(dirFD, component, flags, 0)
+		if err != nil {
+			return fmt.Errorf("worktree: resolve execution dir")
+		}
+		if dirFD != int(root.Fd()) {
+			_ = syscall.Close(dirFD)
+		}
+		dirFD = fd
+	}
+	var stat syscall.Stat_t
+	if err := syscall.Fstat(dirFD, &stat); err != nil {
+		_ = syscall.Close(dirFD)
+		return fmt.Errorf("worktree: stat execution dir")
+	}
+	_ = syscall.Close(dirFD)
+	if stat.Mode&syscall.S_IFMT != syscall.S_IFDIR {
+		return fmt.Errorf("worktree: execution dir is not a directory")
+	}
+	return nil
+}

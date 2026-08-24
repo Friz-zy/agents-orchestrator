@@ -58,6 +58,12 @@ func (fs *flagSet) must(key string) string {
 	return v
 }
 
+// mustFlagOrEmpty returns the flag value or an empty string when absent.
+func mustFlagOrEmpty(fs *flagSet, key string) string {
+	v, _ := fs.get(key)
+	return v
+}
+
 // openPhase1 bootstraps and opens the durable store.
 func openPhase1(dataDir string) *bootstrap.Phase1 {
 	container, err := bootstrap.New(bootstrap.Options{DataDir: dataDir})
@@ -229,7 +235,8 @@ func runSessionStart(args []string, dataDir string) {
 	env, _ := fs.get("env")
 	secrets, _ := fs.get("secret")
 	artifacts, _ := fs.get("artifact")
-	result, err := p1.StartSession.Execute(context.Background(), application.StartSessionInput{TaskID: domain.ID(taskID), Actor: actor, Argv: argv, BaseRef: baseRef, Branch: branch, Environment: commaValues(env), Secrets: secretBindings(secrets), Artifacts: commaValues(artifacts)})
+	mode := canonicalExecutionMode(mustFlagOrEmpty(fs, "mode"))
+	result, err := p1.StartSession.Execute(context.Background(), application.StartSessionInput{TaskID: domain.ID(taskID), Actor: actor, Argv: argv, BaseRef: baseRef, Branch: branch, Environment: commaValues(env), Secrets: secretBindings(secrets), Artifacts: commaValues(artifacts), ExecutionMode: mode})
 	if err != nil {
 		fatal("%v", err)
 	}
@@ -568,5 +575,22 @@ func runVaultList(args []string, dataDir string) {
 	}
 	for _, ref := range refs {
 		fmt.Printf("id=%s scope=%s\n", ref.ID, ref.Scope)
+	}
+}
+
+// canonicalExecutionMode maps CLI shorthand to the domain contract
+// (ADR-011): empty stays empty (default isolated), isolated/current expand to
+// the canonical values, anything else passes through for the application to
+// reject with a precise error.
+func canonicalExecutionMode(mode string) string {
+	switch strings.TrimSpace(mode) {
+	case "":
+		return ""
+	case "isolated":
+		return string(domain.ExecutionModeIsolated)
+	case "current":
+		return string(domain.ExecutionModeCurrent)
+	default:
+		return mode
 	}
 }

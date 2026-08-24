@@ -74,16 +74,32 @@ func (r *fakeRunner) IsRunning(runtime domain.SessionRuntime) bool {
 }
 
 type fakeWorktree struct {
-	path    string
-	err     error
-	request ports.WorktreeRequest
+	path        string
+	err         error
+	request     ports.WorktreeRequest
+	provisioned int
+	cleanedUp   int
+	validated   []string
+	validateErr error
+}
+
+func (w *fakeWorktree) ValidateDir(_ context.Context, path string) error {
+	w.validated = append(w.validated, path)
+	if w.validateErr != nil {
+		return w.validateErr
+	}
+	return nil
 }
 
 func (w *fakeWorktree) Provision(_ context.Context, req ports.WorktreeRequest) (string, error) {
 	w.request = req
+	w.provisioned++
 	return w.path, w.err
 }
-func (w *fakeWorktree) Cleanup(context.Context, string) error { return nil }
+func (w *fakeWorktree) Cleanup(context.Context, string) error {
+	w.cleanedUp++
+	return nil
+}
 
 type fakeVault struct {
 	values   map[string][]byte

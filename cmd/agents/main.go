@@ -28,6 +28,7 @@ Usage:
   agents task transition            transition a task's status
   agents task get                   show a task
 	 agents session start              provision and run a configured local session
+	                                   --mode current|isolated (default isolated; ADR-011)
 	agents session cancel             cancel a session (queued|… -> canceled)
 	agents session retry              retry a terminal session as a new attempt
 	agents session get                show a session

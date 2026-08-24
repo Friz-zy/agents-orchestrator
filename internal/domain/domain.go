@@ -161,6 +161,32 @@ type Approval struct {
 
 // ExecutionSnapshot is the immutable input and policy record for a session.
 // Plaintext secrets never enter the snapshot; only SecretRef identifiers.
+// ExecutionMode selects where a session's command runs (ADR-011).
+//
+//	isolated_worktree: a provisioned, owned git worktree below data_dir
+//	                   (default; cleanup on completion/cancel).
+//	current_worktree:  the canonical project resource directory itself. The
+//	                   operator explicitly opts in per launch; no provisioning
+//	                   and no cleanup ever touch that tree.
+type ExecutionMode string
+
+const (
+	ExecutionModeIsolated ExecutionMode = "isolated_worktree"
+	ExecutionModeCurrent  ExecutionMode = "current_worktree"
+)
+
+// NormalizeExecutionMode resolves the persisted/empty form to a concrete mode.
+func NormalizeExecutionMode(m ExecutionMode) (ExecutionMode, error) {
+	switch m {
+	case "", ExecutionModeIsolated:
+		return ExecutionModeIsolated, nil
+	case ExecutionModeCurrent:
+		return ExecutionModeCurrent, nil
+	default:
+		return "", fmt.Errorf("unknown execution mode %q", string(m))
+	}
+}
+
 type ExecutionSnapshot struct {
 	ID            ID
 	SessionID     ID
@@ -173,6 +199,7 @@ type ExecutionSnapshot struct {
 	BaseRef       string
 	Branch        string
 	Policy        string
+	ExecutionMode ExecutionMode // empty means isolated_worktree (legacy rows)
 	CreatedAt     time.Time
 }
 
