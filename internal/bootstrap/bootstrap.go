@@ -16,6 +16,7 @@ import (
 	"github.com/rzv/agents-orchestrator/internal/adapters/datadir"
 	"github.com/rzv/agents-orchestrator/internal/adapters/idgen"
 	"github.com/rzv/agents-orchestrator/internal/adapters/logstore"
+	"github.com/rzv/agents-orchestrator/internal/adapters/openaicompat"
 	"github.com/rzv/agents-orchestrator/internal/adapters/pathcanon"
 	"github.com/rzv/agents-orchestrator/internal/adapters/shell"
 	"github.com/rzv/agents-orchestrator/internal/adapters/sqlite"
@@ -92,6 +93,7 @@ type Phase1 struct {
 	Secrets         *application.SecretManager
 	Run             *application.FastRun
 	Continuation    *application.Continuation
+	ProxyRegistry   *application.ProxyRegistry
 }
 
 // Open ensures the data directory exists, opens the SQLite store (running
@@ -116,7 +118,7 @@ func (c *Container) Open(ctx context.Context) (*Phase1, error) {
 		return nil, fmt.Errorf("bootstrap: open store: %w", err)
 	}
 	c.store = store
-	p1, err := c.phase1(cfg)
+	p1, err := c.phase1(ctx, cfg)
 	if err != nil {
 		_ = store.Close()
 		c.store = nil
@@ -154,7 +156,7 @@ func (c *Container) readValidatedConfig(ctx context.Context) (v1.Config, error) 
 }
 
 // phase1 composes the use cases over the already-open store.
-func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
+func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) {
 	ids := idgen.NewGenerator()
 	clock := idgen.NewClock()
 	canon := pathcanon.New()
@@ -212,7 +214,43 @@ func (c *Container) phase1(cfg v1.Config) (*Phase1, error) {
 		p.RegisterProject, p.CreateTask, p.TransitionTask)
 	p.Continuation = application.NewContinuation(store, ids, clock,
 		p.ReadLogs, p.ListArtifacts)
+	if cfg.Proxy.Enabled {
+		registry, rerr := buildProxyRegistry(ctx, store, ids, clock, keyVault, cfg.Proxy)
+		if rerr != nil {
+			return nil, rerr
+		}
+		p.ProxyRegistry = registry
+	}
 	return p, nil
+}
+
+// buildProxyRegistry seeds the Stage-5.1 provider registry from validated
+// config: one OpenAI-compatible invoker per connection, vault-backed
+// credential resolution, audited registration.
+func buildProxyRegistry(ctx context.Context, store *sqlite.Store, ids ports.IDGenerator, clock ports.Clock, vault *vault.Vault, proxy v1.ProxyConfig) (*application.ProxyRegistry, error) {
+	resolver := application.NewVaultCredentialResolver(vault)
+	registry := application.NewProxyRegistry(store, ids, clock, resolver)
+	configured := make([]application.ConfiguredProvider, 0, len(proxy.Providers))
+	for _, pc := range proxy.Providers {
+		invoker, err := openaicompat.New(pc.BaseURL)
+		if err != nil {
+			return nil, fmt.Errorf("bootstrap: provider %q: %w", pc.Name, err)
+		}
+		ref := domain.SecretRef{Scope: pc.CredentialRef.Scope, ID: pc.CredentialRef.ID}
+		configured = append(configured, application.ConfiguredProvider{
+			Name:           pc.Name,
+			BaseURL:        pc.BaseURL,
+			ModelAllowlist: append([]string(nil), pc.Models...),
+			Enabled:        pc.Enabled,
+			CredentialRef:  ref,
+			Invoker:        invoker,
+			Streamer:       invoker,
+		})
+	}
+	if err := registry.SeedFromConfig(ctx, configured); err != nil {
+		return nil, fmt.Errorf("bootstrap: provider registry: %w", err)
+	}
+	return registry, nil
 }
 
 // resolveDataDir returns the absolute data directory. It checks, in order:
