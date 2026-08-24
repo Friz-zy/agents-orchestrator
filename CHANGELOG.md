@@ -117,6 +117,20 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Provider Proxy Epic Stage 5.0 — Contracts (ADR-017)
+
+- Application-owned ports for discovery, invocation, streaming, credential
+  resolution, alias routing, usage accounting and session records; adapters
+  cannot bypass domain validation or the vault by construction.
+- Strict `provider_proxy` config contract: https-only upstreams, vault-backed
+  credential refs, ordered alias candidates; plaintext credential fields are
+  rejected by the decoder as unknown keys (tested), never by convention.
+- Domain taxonomy: sanitized ProxyTerminalError codes and usage records with
+  estimate-honesty invariants (unconfirmed cost must be flagged estimated).
+- ADR-017 records the embedded-first lifecycle decision, trust/threat model
+  summary, retry/failover semantics and retention defaults before any adapter
+  implementation (stages 5.1+ follow as gated phases).
+
 ## Container Runner — Docker/Podman (ADR-016)
 
 - **`runner.type: container`** with optional `container.binary`

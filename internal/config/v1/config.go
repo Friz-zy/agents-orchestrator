@@ -28,6 +28,49 @@ type Config struct {
 	Runner  RunnerConfig `yaml:"runner" json:"runner"`
 	Policy  PolicyConfig `yaml:"policy,omitempty" json:"policy,omitempty"`
 	Run     RunConfig    `yaml:"run,omitempty" json:"run,omitempty"`
+	Proxy   ProxyConfig  `yaml:"provider_proxy,omitempty" json:"provider_proxy,omitempty"`
+}
+
+// ProxyConfig is the strict schema-first contract for the AI provider
+// gateway (ROADMAP Phase 5.0). There are deliberately NO credential fields:
+// upstream API keys live only as scoped SecretRef values in the vault
+// (ADR-017); unknown fields — including any plaintext key material someone
+// attempts to add — are rejected by the strict decoder.
+type ProxyConfig struct {
+	Enabled         bool                        `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	Providers       []ProxyProviderConfig       `yaml:"providers,omitempty" json:"providers,omitempty"`
+	Aliases         map[string]ProxyAliasConfig `yaml:"aliases,omitempty" json:"aliases,omitempty"`
+	MaxRequestBytes int64                       `yaml:"max_request_bytes,omitempty" json:"max_request_bytes,omitempty"`
+	// RetainContent is opt-in full prompt/response retention; the default
+	// retains redacted metadata only (ADR-017 retention defaults).
+	RetainContent bool `yaml:"retain_content,omitempty" json:"retain_content,omitempty"`
+}
+
+// ProxyProviderConfig describes one upstream connection. CredentialRef points
+// at a vault secret; it is a reference, never a value.
+type ProxyProviderConfig struct {
+	Name          string         `yaml:"name" json:"name"`
+	BaseURL       string         `yaml:"base_url" json:"base_url"`
+	CredentialRef ProxySecretRef `yaml:"credential_ref" json:"credential_ref"`
+	Models        []string       `yaml:"models,omitempty" json:"models,omitempty"`
+	Enabled       bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+}
+
+// ProxySecretRef references vault material by scope and id.
+type ProxySecretRef struct {
+	Scope string `yaml:"scope" json:"scope"`
+	ID    string `yaml:"id" json:"id"`
+}
+
+// ProxyAliasConfig maps one alias to an ordered fallback candidate list.
+type ProxyAliasConfig struct {
+	Candidates []ProxyRoutingCandidate `yaml:"candidates" json:"candidates"`
+}
+
+// ProxyRoutingCandidate names one provider/model pair.
+type ProxyRoutingCandidate struct {
+	Provider string `yaml:"provider" json:"provider"`
+	Model    string `yaml:"model" json:"model"`
 }
 
 // NodeConfig holds single-node execution control plane settings.

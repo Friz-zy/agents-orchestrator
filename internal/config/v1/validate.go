@@ -38,6 +38,9 @@ func Validate(cfg Config) error {
 	if err := validateRun(cfg.Run); err != nil {
 		return fmt.Errorf("run: %w", err)
 	}
+	if err := validateProxy(cfg.Proxy); err != nil {
+		return fmt.Errorf("provider_proxy: %w", err)
+	}
 	return nil
 }
 
@@ -200,6 +203,54 @@ func validateAgentProfile(name string, p RunProfile) error {
 	}
 	if len(p.Command) == 0 {
 		return fmt.Errorf("profile %q: command argv (the agent command) is required", name)
+	}
+	return nil
+}
+
+func validateProxy(p ProxyConfig) error {
+	if !p.Enabled {
+		// Partial proxy configuration without enablement is inert; still
+		// validate shape so typos surface even before rollout.
+	}
+	names := map[string]bool{}
+	for _, provider := range p.Providers {
+		if strings.TrimSpace(provider.Name) == "" {
+			return fmt.Errorf("provider_proxy: provider name must not be empty")
+		}
+		if names[provider.Name] {
+			return fmt.Errorf("provider_proxy: duplicate provider %q", provider.Name)
+		}
+		names[provider.Name] = true
+		if !strings.HasPrefix(provider.BaseURL, "https://") {
+			return fmt.Errorf("provider_proxy: provider %q base_url must use https", provider.Name)
+		}
+		if strings.TrimSpace(provider.CredentialRef.Scope) == "" || strings.TrimSpace(provider.CredentialRef.ID) == "" {
+			return fmt.Errorf("provider_proxy: provider %q credential_ref must point at a vault secret", provider.Name)
+		}
+		for _, model := range provider.Models {
+			if !domain.ValidReferenceToken(model) {
+				return fmt.Errorf("provider_proxy: provider %q has invalid model reference %q", provider.Name, model)
+			}
+		}
+	}
+	for alias, aliasCfg := range p.Aliases {
+		if !domain.ValidReferenceToken(alias) {
+			return fmt.Errorf("provider_proxy: alias %q must be a reference token", alias)
+		}
+		if len(aliasCfg.Candidates) == 0 {
+			return fmt.Errorf("provider_proxy: alias %q requires at least one candidate", alias)
+		}
+		for _, cand := range aliasCfg.Candidates {
+			if !names[cand.Provider] {
+				return fmt.Errorf("provider_proxy: alias %q references unknown provider %q", alias, cand.Provider)
+			}
+			if !domain.ValidReferenceToken(cand.Model) {
+				return fmt.Errorf("provider_proxy: alias %q has invalid model reference %q", alias, cand.Model)
+			}
+		}
+	}
+	if p.MaxRequestBytes < 0 {
+		return fmt.Errorf("provider_proxy: max_request_bytes must not be negative")
 	}
 	return nil
 }

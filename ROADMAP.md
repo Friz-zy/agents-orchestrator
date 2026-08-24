@@ -139,6 +139,12 @@ optional component of the `agents` daemon. The MCP gateway shares the same
 identity, policy, audit, and secret boundaries, but is delivered after the
 provider-proxy core is usable.
 
+**Stage status:** Phase 5.0 contracts/safety baseline delivered on
+2026-08-24 ([ADR-017](docs/adr/017-provider-proxy-stage0-contracts.md)):
+ports, strict config contract (no credential fields possible), normalized
+error/usage taxonomy with invariants, trust-model summary. Stages 5.1+
+follow as separately gated phases.
+
 #### Product boundary and rollout
 
 1. **Phase 5.0 — contracts and safety baseline**

@@ -142,8 +142,16 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   CLI-режим без SDK-зависимостей; один bind-mount каталога сессии;
   секреты через 0600 --env-file; отмена/реконсиляция по имени контейнера
   (RunnerSession); lifecycle-тесты со skip-probe для sandbox-сред.
-- Дальнейшие пункты роадмапа: proxy epic (следующая фаза), schedules,
-  external backends, DAG, RBAC — требуют своих dependency/сервисных решений.
+- **12. Provider Proxy epic — Stage 5.0 выполнен (ADR-017)**: порты
+  Discovery/Invoker/StreamingInvoker/CredentialResolver/RoutingPolicy/
+  UsageAccounting/SessionRecords; таксономия ProxyTerminalError +
+  ProxyUsageRecord с инвариантами в домене; строгий config-блок
+  provider_proxy без credential-полей (plaintext отвергается декодером,
+  тест); threat model кратко в ADR-017 (полное обновление ADR-008 перед
+  5.2).
+- Эпик продолжается стадиями 5.1–5.5 как отдельные фазы: 5.1 provider
+  registry+credentials, 5.2 client API+keys, 5.3 routing/accounting,
+  5.4 records/metrics, 5.5 MCP gateway.
 
 ### Фаза 6 — CLI Agent Adapter через coder/agentapi — выполнена
 
