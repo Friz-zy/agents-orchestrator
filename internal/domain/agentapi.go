@@ -16,8 +16,28 @@ func ValidAgentType(agentType string) bool { return AgentTypes[agentType] }
 // Tool metadata keys used when recording auxiliary tool facts on execution
 // snapshots. Values are non-secret facts (version, agent type, loopback port).
 const (
-	ToolMetadataTool    = "tool"
-	ToolMetadataVersion = "tool_version"
-	ToolMetadataAgent   = "agent_type"
-	ToolMetadataPort    = "port"
+	ToolMetadataTool     = "tool"
+	ToolMetadataVersion  = "tool_version"
+	ToolMetadataAgent    = "agent_type"
+	ToolMetadataPort     = "port"
+	ToolMetadataProvider = "provider"
+	ToolMetadataModel    = "model"
 )
+
+// ValidReferenceToken reports whether s is an acceptable provider/model-style
+// reference: letters, digits and the separators . _ - / only, at most 128
+// bytes, never empty when checked by callers.
+func ValidReferenceToken(s string) bool {
+	if s == "" || len(s) > 128 {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '.' || r == '_' || r == '-' || r == '/':
+		default:
+			return false
+		}
+	}
+	return true
+}

@@ -117,6 +117,13 @@ plane. Dates are based on the canonical implementation plan
   `/api/v1/metrics`.
 - **CLI command**: `agents serve`.
 
+## Profile Provider/Model References (Fast Run complete)
+
+- `profiles[].provider` / `profiles[].model` — optional reference-token
+  metadata (letters/digits/._-/ max 128) recorded in the immutable snapshot
+  tool metadata and in the `run.resolved` audit detail, and echoed on launch.
+  Closes the last "still planned" item of the ROADMAP Fast Run section.
+
 ## Per-Profile Runners (ADR-014)
 
 - **`ports.RunnerResolver`**: bootstrap constructs both local runners (shell +

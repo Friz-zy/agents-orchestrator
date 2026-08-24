@@ -121,3 +121,44 @@ run:
 		t.Fatalf("explicit shell+interactive accepted: %v", err)
 	}
 }
+
+func TestProfileProviderModelReferences(t *testing.T) {
+	base := `
+version: 1
+node:
+  operator: local
+runner:
+  type: shell
+  timeout: 1h
+run:
+  profiles:
+    p:
+      runner: shell
+      command: ["/bin/echo"]
+      provider: __PROVIDER__
+      model: __MODEL__
+`
+	valid := strings.NewReplacer("__PROVIDER__", "anthropic", "__MODEL__", "claude-sonnet-4/20260210").Replace(base)
+	cfg, err := DecodeYAMLStrict([]byte(valid))
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("valid references rejected: %v", err)
+	}
+
+	rejected := map[string]string{
+		"space":       "open ai",
+		"secret-like": "sk-live-abc!123",
+	}
+	for name, model := range rejected {
+		yamlBytes := []byte(strings.NewReplacer("__PROVIDER__", "anthropic", "__MODEL__", model).Replace(base))
+		cfg, err := DecodeYAMLStrict(yamlBytes)
+		if err != nil {
+			t.Fatalf("%s: decode: %v", name, err)
+		}
+		if err := Validate(cfg); err == nil {
+			t.Fatalf("%s: invalid reference accepted", name)
+		}
+	}
+}

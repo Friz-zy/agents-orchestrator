@@ -403,6 +403,8 @@ run:
       mode: current_worktree
       agent_type: claude        # upstream alias or "custom"
       agentapi_version: v0.4.2  # required pin; recorded in snapshot/audit
+      provider: anthropic       # optional reference metadata (snapshot + audit)
+      model: claude-sonnet-4    # optional reference metadata
 ```
 
 The launch composes `agentapi server --port N --type claude -- <command> …`,

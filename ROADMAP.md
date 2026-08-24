@@ -17,9 +17,10 @@ both execution modes through ADR-011. See docs/USER_GUIDE.md §Fast Run.
 
 **Implemented additionally (2026-08-24):** continuation with imported
 redacted history (`--continue`, ADR-013); per-profile runners with
-interactive-by-default selection (ADR-014).
+interactive-by-default selection (ADR-014); provider/model profile references
+recorded in snapshots and audit.
 
-**Still planned below:** provider/model references.
+The Fast Run feature set described above is fully implemented.
 
 #### Product behavior to implement
 

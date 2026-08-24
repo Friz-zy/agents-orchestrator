@@ -80,13 +80,16 @@ run:
       runner: shell
       command: ["/bin/sh", "-c"]
       mode: current_worktree
+      provider: anthropic
+      model: claude-sonnet-4
 `)...)
 	if err := os.WriteFile(configPath, config, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
 	out := runIn(repo, "run", "--data-dir", data, "touch marker-run")
-	for _, want := range []string{"kind=discovered", "status:   succeeded"} {
+	for _, want := range []string{"kind=discovered", "status:   succeeded",
+		"provider=anthropic", "model=claude-sonnet-4"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("run output missing %q:\n%s", want, out)
 		}
@@ -100,7 +103,8 @@ run:
 
 	projectID := outputID(t, out, `project=(\S+)`)
 	audit := runIn(repo, "audit", "read", "--data-dir", data, "--project", projectID)
-	for _, want := range []string{"action=run.resolved", "action=task.created", "action=session.completed"} {
+	for _, want := range []string{"action=run.resolved", "action=task.created", "action=session.completed",
+		"provider=anthropic", "model=claude-sonnet-4"} {
 		if !strings.Contains(audit, want) {
 			t.Fatalf("audit missing %q:\n%s", want, audit)
 		}

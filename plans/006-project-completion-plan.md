@@ -133,7 +133,11 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   bootstrap держит оба локальных раннера, retry/reconcile резолвят по типу
   сессии, profiles[].runner опционален, интерактивный авто-выбор профиля;
   e2e на реальном tmux (async запуск, attach-инструкция, отмена).
-- Остаток Fast Run: provider/model ссылки профилей (см. ROADMAP).
+- **9. Provider/model ссылки профилей — выполнено**: опциональные
+  provider/model в профилях (reference tokens), персистенция в snapshot tool
+  metadata и audit run.resolved; Fast Run полностью закрыт по роадмапу.
+- Остатков Fast Run нет; дальнейшие пункты роадмапа требуют внешних сервисов
+  или dependency-решений (см. ROADMAP deferrals).
 
 ### Фаза 6 — CLI Agent Adapter через coder/agentapi — выполнена
 

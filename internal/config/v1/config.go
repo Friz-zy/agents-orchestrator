@@ -81,6 +81,11 @@ type RunProfile struct {
 	// AgentAPIVersion pins the expected agentapi version; required for agent
 	// profiles and recorded in the execution snapshot and audit trail.
 	AgentAPIVersion string `yaml:"agentapi_version,omitempty" json:"agentapi_version,omitempty"`
+	// Provider records the AI provider this profile targets (e.g. anthropic,
+	// openai). Optional reproducibility/audit metadata; never a secret.
+	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	// Model records the model identifier requested from the provider.
+	Model string `yaml:"model,omitempty" json:"model,omitempty"`
 }
 
 // RunConfig groups fast-run settings. Profiles are optional; when absent,

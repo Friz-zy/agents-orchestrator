@@ -43,13 +43,15 @@ func NewFastRun(store ports.Store, ids ports.IDGenerator, clock ports.Clock, can
 }
 
 type FastRunInput struct {
-	WorkingDir string // caller's current directory (already absolute)
-	Request    string // natural-language request; becomes the task title
-	ProjectID  domain.ID
-	TaskID     domain.ID // optional explicit task reuse
-	Profile    string    // resolved by the CLI from config before this use case
-	Mode       string    // execution mode override (ADR-011); may stay empty
-	Actor      string
+	WorkingDir      string // caller's current directory (already absolute)
+	Request         string // natural-language request; becomes the task title
+	ProjectID       domain.ID
+	TaskID          domain.ID // optional explicit task reuse
+	Profile         string    // resolved by the CLI from config before this use case
+	ProfileProvider string    // optional provider reference recorded in audit
+	ProfileModel    string    // optional model reference recorded in audit
+	Mode            string    // execution mode override (ADR-011); may stay empty
+	Actor           string
 }
 
 type FastRunResult struct {
@@ -252,6 +254,12 @@ func (uc *FastRun) executionResource(ctx context.Context, projectID domain.ID, w
 func (uc *FastRun) auditResolution(ctx context.Context, result FastRunResult, in FastRunInput) {
 	detail := fmt.Sprintf("resolved project=%s kind=%s task=%s profile=%s",
 		string(result.Project.ID), result.DiscoveryKind, string(result.Task.ID), in.Profile)
+	if in.ProfileProvider != "" {
+		detail += " provider=" + in.ProfileProvider
+	}
+	if in.ProfileModel != "" {
+		detail += " model=" + in.ProfileModel
+	}
 	raw, err := uc.ids.New()
 	if err != nil {
 		return

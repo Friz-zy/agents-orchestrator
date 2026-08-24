@@ -102,3 +102,51 @@ func TestStartSessionPerProfileRunner(t *testing.T) {
 		t.Fatalf("expected fail-closed retry, got %v", err)
 	}
 }
+
+// TestStartSessionRecordsReferenceMetadata proves provider/model profile
+// references persist into the immutable snapshot tool metadata (ADR-014
+// reproducibility contract, extended by Fast Run references).
+func TestStartSessionRecordsReferenceMetadata(t *testing.T) {
+	h := newHarness(t)
+	project, err := h.reg.Execute(context.Background(), application.RegisterProjectInput{
+		Name:     "refs",
+		Resource: application.ResourceInput{Type: domain.ResourceTypeGitRepo, Name: "r", URI: t.TempDir()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := h.clock.Now()
+	taskID := domain.ID("task_refs")
+	err = h.store.Atomic(context.Background(), func(tx ports.Tx) error {
+		return tx.CreateTask(context.Background(), domain.Task{ID: taskID, ProjectID: project.Project.ID,
+			Title: "t", Status: domain.TaskStatusTriage, CreatedAt: now, UpdatedAt: now, Version: 1})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &fakeRunner{typ: domain.RunnerTypeShell}
+	start := application.NewStartSession(h.store, h.ids, h.clock,
+		application.MustStaticRunnerResolver(fake.Type(), map[domain.RunnerType]ports.Runner{fake.Type(): fake}),
+		&fakeWorktree{path: t.TempDir()}, &fakeVault{values: map[string][]byte{}},
+		&fakeLogs{}, time.Second)
+
+	res, err := start.Execute(context.Background(), application.StartSessionInput{
+		TaskID: taskID, Actor: "op", Argv: []string{"/bin/echo"},
+		ToolMetadata: map[string]string{
+			domain.ToolMetadataProvider: "anthropic",
+			domain.ToolMetadataModel:    "claude-sonnet-4/20260210",
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := h.store.GetSnapshot(context.Background(), res.Session.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.ToolMetadata[domain.ToolMetadataProvider] != "anthropic" ||
+		snapshot.ToolMetadata[domain.ToolMetadataModel] != "claude-sonnet-4/20260210" {
+		t.Fatalf("reference metadata not persisted: %+v", snapshot.ToolMetadata)
+	}
+}

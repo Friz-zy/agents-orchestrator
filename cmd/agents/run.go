@@ -86,6 +86,15 @@ func runRun(args []string, dataDir string) {
 	}
 
 	var toolMetadata map[string]string
+	if profile.Provider != "" || profile.Model != "" {
+		toolMetadata = map[string]string{}
+		if profile.Provider != "" {
+			toolMetadata[domain.ToolMetadataProvider] = profile.Provider
+		}
+		if profile.Model != "" {
+			toolMetadata[domain.ToolMetadataModel] = profile.Model
+		}
+	}
 	argv := append(append([]string(nil), profile.Command...), request)
 	var agentAPIPort int
 	if profile.AgentType != "" {
@@ -96,16 +105,24 @@ func runRun(args []string, dataDir string) {
 		}
 		argv = composed
 		toolMetadata = application.AgentAPIToolMetadata(profile.AgentAPIVersion, profile.AgentType, agentAPIPort)
+		if profile.Provider != "" {
+			toolMetadata[domain.ToolMetadataProvider] = profile.Provider
+		}
+		if profile.Model != "" {
+			toolMetadata[domain.ToolMetadataModel] = profile.Model
+		}
 	}
 
 	resolved, err := p1.Run.Resolve(context.Background(), application.FastRunInput{
-		WorkingDir: mustWorkingDir(),
-		Request:    request,
-		ProjectID:  domain.ID(mustFlagOrEmpty(fs, "project")),
-		TaskID:     domain.ID(mustFlagOrEmpty(fs, "task")),
-		Profile:    profileName,
-		Mode:       mode,
-		Actor:      actor,
+		WorkingDir:      mustWorkingDir(),
+		Request:         request,
+		ProjectID:       domain.ID(mustFlagOrEmpty(fs, "project")),
+		TaskID:          domain.ID(mustFlagOrEmpty(fs, "task")),
+		Profile:         profileName,
+		ProfileProvider: profile.Provider,
+		ProfileModel:    profile.Model,
+		Mode:            mode,
+		Actor:           actor,
 	})
 	if err != nil {
 		fatal("%v", err)
@@ -147,7 +164,14 @@ func runRun(args []string, dataDir string) {
 		fatal("%v", err)
 	}
 
-	fmt.Printf("run resolved: kind=%s project=%s task=%s profile=%s\n", resolved.DiscoveryKind, resolved.Project.ID, resolved.Task.ID, profileName)
+	resolvedLine := fmt.Sprintf("run resolved: kind=%s project=%s task=%s profile=%s", resolved.DiscoveryKind, resolved.Project.ID, resolved.Task.ID, profileName)
+	if profile.Provider != "" {
+		resolvedLine += " provider=" + profile.Provider
+	}
+	if profile.Model != "" {
+		resolvedLine += " model=" + profile.Model
+	}
+	fmt.Println(resolvedLine)
 	if resolved.DynamicProj {
 		fmt.Printf("  dynamic project resource: %s (%s)\n", resolved.Resource.ID, resolved.Resource.URI)
 	}

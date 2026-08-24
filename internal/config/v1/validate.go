@@ -65,6 +65,14 @@ func validateRun(r RunConfig) error {
 				return fmt.Errorf("profile %q: command contains an empty or NUL-bearing argument", name)
 			}
 		}
+		for field, value := range map[string]string{"provider": profile.Provider, "model": profile.Model} {
+			if value == "" {
+				continue // optional reference
+			}
+			if !domain.ValidReferenceToken(value) {
+				return fmt.Errorf("profile %q: %s %q must be a reference token (letters, digits, . _ - /; max 128)", name, field, value)
+			}
+		}
 		// Agent-profile rules come first so their precise messages win over
 		// the generic interactive/runner pair below.
 		if err := validateAgentProfile(name, profile); err != nil {
