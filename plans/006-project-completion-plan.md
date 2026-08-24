@@ -149,7 +149,12 @@ bootstrap/cmd/adapters код. Базовый `make ci` — зелёный (пр
   provider_proxy без credential-полей (plaintext отвергается декодером,
   тест); threat model кратко в ADR-017 (полное обновление ADR-008 перед
   5.2).
-- Эпик продолжается стадиями 5.1–5.5 как отдельные фазы: 5.1 provider
+- **15. Proxy Stage 5.2 — выполнен**: /v1/models + /v1/chat/completions
+  (non-streaming) на Bearer `agentsk_`-ключах (verifier-only, plaintext один
+  раз), скоуп по алиасам/прямым парам, rate limit per-key, OpenAI error
+  envelopes; совместимость-цель — клиенты opencode/kilocode через base_url
+  override; streaming → 501 до 5.3.
+- Эпик продолжается стадиями 5.3–5.5 как отдельные фазы: 5.1 provider
   registry+credentials, 5.2 client API+keys, 5.3 routing/accounting,
   5.4 records/metrics, 5.5 MCP gateway.
 - **14. Proxy Stage 5.1 — выполнен**: ветка stage51-openaicompat-wip слита;

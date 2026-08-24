@@ -737,3 +737,122 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 	}
 	return nil
 }
+
+func proxyKeyRow(ctx context.Context, q queryer, id string) (domain.ProxyClientKey, error) {
+	var k domain.ProxyClientKey
+	var projectScope, revokedAt sql.NullString
+	err := q.QueryRowContext(ctx, `
+SELECT id, principal, key_hash, prefix, aliases, COALESCE(project_scope,''), rate_per_min, status, created_at, COALESCE(revoked_at,'')
+FROM proxy_client_keys WHERE id = ?`, id).
+		Scan(&k.ID, &k.Principal, &k.KeyHash, &k.Prefix, &k.Aliases, &projectScope,
+			&k.RatePerMin, &k.Status, &k.CreatedAt, &revokedAt)
+	if err != nil {
+		return domain.ProxyClientKey{}, mapQueryErr(err, "proxy client key")
+	}
+	k.ProjectScope = projectScope.String
+	k.RevokedAt = revokedAt.String
+	return k, nil
+}
+
+// GetProxyClientKey loads one gateway client credential record by id.
+func (s *Store) GetProxyClientKey(ctx context.Context, id string) (domain.ProxyClientKey, error) {
+	return proxyKeyRow(ctx, s.db, id)
+}
+func (t *txn) GetProxyClientKey(ctx context.Context, id string) (domain.ProxyClientKey, error) {
+	return proxyKeyRow(ctx, t.db, id)
+}
+
+// GetProxyClientKeyByHash resolves the verifier hash to its record. Unknown
+// hashes return ErrNotFound without distinguishing details.
+func (s *Store) GetProxyClientKeyByHash(ctx context.Context, keyHash string) (domain.ProxyClientKey, error) {
+	var id string
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM proxy_client_keys WHERE key_hash = ?`, keyHash).Scan(&id)
+	if err != nil {
+		return domain.ProxyClientKey{}, mapQueryErr(err, "proxy client key")
+	}
+	return proxyKeyRow(ctx, s.db, id)
+}
+
+// ListProxyClientKeys returns every record ordered by creation time.
+func (s *Store) ListProxyClientKeys(ctx context.Context) ([]domain.ProxyClientKey, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id FROM proxy_client_keys ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list proxy keys: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.ProxyClientKey{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("sqlite: scan proxy key: %w", err)
+		}
+		k, err := proxyKeyRow(ctx, s.db, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+func (t *txn) ListProxyClientKeys(ctx context.Context) ([]domain.ProxyClientKey, error) {
+	rows, err := t.db.QueryContext(ctx, `SELECT id FROM proxy_client_keys ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list proxy keys: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.ProxyClientKey{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("sqlite: scan proxy key: %w", err)
+		}
+		k, err := proxyKeyRow(ctx, t.db, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
+// GetProxyClientKeyByHash resolves a verifier hash to its record within a
+// transaction.
+func (t *txn) GetProxyClientKeyByHash(ctx context.Context, keyHash string) (domain.ProxyClientKey, error) {
+	var id string
+	err := t.db.QueryRowContext(ctx, `SELECT id FROM proxy_client_keys WHERE key_hash = ?`, keyHash).Scan(&id)
+	if err != nil {
+		return domain.ProxyClientKey{}, mapQueryErr(err, "proxy client key")
+	}
+	return proxyKeyRow(ctx, t.db, id)
+}
+
+func (t *txn) CreateProxyClientKey(ctx context.Context, k domain.ProxyClientKey) error {
+	if err := domain.ValidateProxyClientKey(k); err != nil {
+		return mapExecErr(fmt.Errorf("invalid proxy client key: %w", err), "proxy client key")
+	}
+	_, err := t.db.ExecContext(ctx, `
+INSERT INTO proxy_client_keys (id, principal, key_hash, prefix, aliases, project_scope, rate_per_min, status, created_at, revoked_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		k.ID, k.Principal, k.KeyHash, k.Prefix, k.Aliases, k.ProjectScope,
+		k.RatePerMin, k.Status, k.CreatedAt, k.RevokedAt)
+	if err != nil {
+		return mapExecErr(err, "proxy client key")
+	}
+	return nil
+}
+
+// RevokeProxyClientKey flips an ACTIVE key to revoked; the update is a no-op
+// CAS on status so double-revocation stays idempotent and audited once.
+func (t *txn) RevokeProxyClientKey(ctx context.Context, id string, now time.Time) error {
+	res, err := t.db.ExecContext(ctx, `
+UPDATE proxy_client_keys SET status='revoked', revoked_at=? WHERE id=? AND status='active'`,
+		now.Format(time.RFC3339Nano), id)
+	if err != nil {
+		return mapExecErr(err, "revoke proxy client key")
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return mapExecErr(ports.ErrNotFound, "proxy client key")
+	}
+	return nil
+}

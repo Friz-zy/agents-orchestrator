@@ -1,0 +1,187 @@
+// OpenAI-compatible client surface (ROADMAP Phase 5.2). Consumed by coding
+// agents (opencode, kilocode, plain curl) via base_url override + Bearer
+// agentsk_… keys. Errors use the OpenAI envelope so clients render them
+// without special-casing. Streaming endpoints arrive with Stage 5.3.
+package httpapi
+
+import (
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/rzv/agents-orchestrator/internal/application"
+	"github.com/rzv/agents-orchestrator/internal/domain"
+	"github.com/rzv/agents-orchestrator/internal/ports"
+)
+
+const maxProxyRequestBody = 4 << 20 // 4 MiB ingress bound
+
+type openAIError struct {
+	Error struct {
+		Message string `json:"message"`
+		Type    string `json:"type"`
+		Code    string `json:"code"`
+	} `json:"error"`
+}
+
+func writeOpenAIError(w http.ResponseWriter, status int, errType, code, message string) {
+	var body openAIError
+	body.Error.Message = message
+	body.Error.Type = errType
+	body.Error.Code = code
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
+func proxyTerminalToHTTP(w http.ResponseWriter, err error) {
+	if errors.Is(err, application.ErrUnauthorized) {
+		writeOpenAIError(w, http.StatusUnauthorized, "invalid_request_error", "invalid_api_key",
+			"invalid API key")
+		return
+	}
+	var terminal *domain.ProxyTerminalError
+	if errors.As(err, &terminal) {
+		status := http.StatusBadGateway
+		switch terminal.Code {
+		case domain.ProxyErrAuthRequired:
+			status = http.StatusUnauthorized
+		case domain.ProxyErrAliasUnauthorized, domain.ProxyErrModelUnauthorized:
+			status = http.StatusForbidden
+		case domain.ProxyErrAliasUnknown:
+			status = http.StatusNotFound
+		case domain.ProxyErrRateLimitedClient:
+			status = http.StatusTooManyRequests
+		case domain.ProxyErrRateLimitedQuota, domain.ProxyErrNoHealthyCandidate,
+			domain.ProxyErrUpstreamAuth, domain.ProxyErrUpstreamBadResponse,
+			domain.ProxyErrBudgetExhausted, domain.ProxyErrStreamInterrupted:
+			status = http.StatusBadGateway
+		}
+		writeOpenAIError(w, status, "proxy_error", string(terminal.Code), terminal.Message)
+		return
+	}
+	writeOpenAIError(w, http.StatusInternalServerError, "internal_error", "internal", "unexpected gateway failure")
+}
+
+// bearerKey extracts the agentsk_ credential from Authorization header.
+func bearerKey(r *http.Request) string {
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+}
+
+// handleProxyModels serves GET /v1/models filtered by the key's alias scope.
+func (s *Server) handleProxyModels(w http.ResponseWriter, r *http.Request) {
+	gateway, registry := s.proxy()
+	if gateway == nil || registry == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
+			"provider proxy is not enabled")
+		return
+	}
+	key, err := gateway.AuthenticateKey(r.Context(), bearerKey(r))
+	if err != nil {
+		writeOpenAIError(w, http.StatusUnauthorized, "invalid_request_error", "invalid_api_key",
+			"invalid API key")
+		return
+	}
+	type modelEntry struct {
+		ID      string `json:"id"`
+		Object  string `json:"object"`
+		OwnedBy string `json:"owned_by"`
+	}
+	data := []modelEntry{}
+	for _, alias := range registry.Aliases() {
+		if !key.AliasAllowed(alias) {
+			continue
+		}
+		data = append(data, modelEntry{ID: alias, Object: "model", OwnedBy: "agents-proxy"})
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"object": "list", "data": data})
+}
+
+type chatCompletionMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type chatCompletionRequest struct {
+	Model     string                  `json:"model"`
+	Messages  []chatCompletionMessage `json:"messages"`
+	MaxTokens int64                   `json:"max_tokens"`
+	Stream    bool                    `json:"stream"`
+	// Unknown provider-specific fields are tolerated on the wire and ignored;
+	// strictness belongs to our OWN config contract, not client payloads.
+}
+
+// handleProxyChatCompletions serves POST /v1/chat/completions (non-streaming).
+func (s *Server) handleProxyChatCompletions(w http.ResponseWriter, r *http.Request) {
+	gateway, _ := s.proxy()
+	if gateway == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
+			"provider proxy is not enabled")
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxProxyRequestBody+1))
+	if err != nil || len(body) > maxProxyRequestBody {
+		writeOpenAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "body_too_large",
+			"request body exceeds size bound")
+		return
+	}
+	var wire chatCompletionRequest
+	if err := json.Unmarshal(body, &wire); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "invalid_request_error", "malformed_body",
+			"request body is not valid JSON")
+		return
+	}
+	if wire.Stream {
+		writeOpenAIError(w, http.StatusNotImplemented, "invalid_request_error", "streaming_unavailable",
+			"streaming arrives with Stage 5.3; non-streaming only in this compatibility slice")
+		return
+	}
+	messages := make([]ports.ProxyMessage, 0, len(wire.Messages))
+	for _, m := range wire.Messages {
+		messages = append(messages, ports.ProxyMessage{Role: m.Role, Content: m.Content})
+	}
+	result, err := gateway.Complete(r.Context(), bearerKey(r), application.ChatRequest{
+		Model:           wire.Model,
+		Messages:        messages,
+		MaxOutputTokens: wire.MaxTokens,
+	})
+	if err != nil {
+		proxyTerminalToHTTP(w, err)
+		return
+	}
+	completionID := "chatcmpl-" + strings.TrimPrefix(result.CorrelationID, "corr-")
+	response := map[string]any{
+		"id":      completionID,
+		"object":  "chat.completion",
+		"created": time.Now().Unix(),
+		"model":   result.Provider + "/" + result.Model,
+		"choices": []map[string]any{{
+			"index":         0,
+			"message":       map[string]string{"role": "assistant", "content": result.Content},
+			"finish_reason": "stop",
+		}},
+		"usage": map[string]int64{
+			"prompt_tokens":     result.InputTokens,
+			"completion_tokens": result.OutputTokens,
+			"total_tokens":      result.InputTokens + result.OutputTokens,
+		},
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(response)
+}
+
+// proxy returns the optional Stage-5.2 collaborators wired by bootstrap.
+func (s *Server) proxy() (*application.Gateway, *application.ProxyRegistry) {
+	if s.p1 == nil {
+		return nil, nil
+	}
+	return s.p1.ProxyGateway, s.p1.ProxyRegistry
+}

@@ -71,10 +71,41 @@ type ProxyRegistry struct {
 	creds     ports.ProviderCredentialResolver
 	providers map[string]providerEntry
 	order     []string
+	aliases   map[string][]ports.RoutingCandidate
 }
 
 func NewProxyRegistry(store ports.Store, ids ports.IDGenerator, clock ports.Clock, creds ports.ProviderCredentialResolver) *ProxyRegistry {
-	return &ProxyRegistry{store: store, ids: ids, clock: clock, creds: creds, providers: map[string]providerEntry{}}
+	return &ProxyRegistry{store: store, ids: ids, clock: clock, creds: creds,
+		providers: map[string]providerEntry{}, aliases: map[string][]ports.RoutingCandidate{}}
+}
+
+// SeedAliases registers deterministic alias → ordered candidate lists from
+// validated configuration. Candidates referencing unknown providers are the
+// config layer's responsibility to reject; this method trusts its input.
+func (r *ProxyRegistry) SeedAliases(aliases map[string][]ports.RoutingCandidate) {
+	for name, candidates := range aliases {
+		r.aliases[name] = append([]ports.RoutingCandidate(nil), candidates...)
+	}
+}
+
+// AliasCandidates returns the ordered fallback list for a configured alias.
+func (r *ProxyRegistry) AliasCandidates(name string) []ports.RoutingCandidate {
+	candidates := r.aliases[name]
+	if len(candidates) == 0 {
+		return nil
+	}
+	out := make([]ports.RoutingCandidate, len(candidates))
+	copy(out, candidates)
+	return out
+}
+
+// Aliases lists configured alias names in insertion order of seeding.
+func (r *ProxyRegistry) Aliases() []string {
+	names := make([]string, 0, len(r.aliases))
+	for name := range r.aliases {
+		names = append(names, name)
+	}
+	return names
 }
 
 // SeedFromConfig registers every configured provider, writing one audited

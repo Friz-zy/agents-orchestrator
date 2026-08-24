@@ -92,6 +92,10 @@ type Reader interface {
 	// newest first. When projectID is empty the listing spans all projects
 	// (fast-run --continue global fallback).
 	ListRecentSessions(ctx context.Context, projectID domain.ID, limit int) ([]domain.Session, error)
+	// Proxy gateway client keys (Phase 5.2): only verifier hashes are stored.
+	GetProxyClientKey(ctx context.Context, id string) (domain.ProxyClientKey, error)
+	GetProxyClientKeyByHash(ctx context.Context, keyHash string) (domain.ProxyClientKey, error)
+	ListProxyClientKeys(ctx context.Context) ([]domain.ProxyClientKey, error)
 }
 
 // StateWriter mutates structured state. Update*Status methods use
@@ -115,6 +119,10 @@ type StateWriter interface {
 	// CreateHistoryBundle persists an immutable continuation handoff record
 	// (ADR-013). Updates and deletes are rejected by database triggers.
 	CreateHistoryBundle(ctx context.Context, b domain.HistoryBundle) error
+	// CreateProxyClientKey stores a new gateway client credential record.
+	CreateProxyClientKey(ctx context.Context, k domain.ProxyClientKey) error
+	// RevokeProxyClientKey flips an active key to revoked with CAS semantics.
+	RevokeProxyClientKey(ctx context.Context, id string, now time.Time) error
 }
 
 // AuditWriter appends an immutable, hash-chained audit event inside the same

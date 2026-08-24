@@ -81,6 +81,10 @@ func (s *Server) register() {
 	s.mux.HandleFunc("POST /api/v1/tasks/{id}/transitions", s.handleTransitionTask)
 
 	// Sessions
+	// OpenAI-compatible client surface (Phase 5.2)
+	s.mux.HandleFunc("GET /v1/models", s.handleProxyModels)
+	s.mux.HandleFunc("POST /v1/chat/completions", s.handleProxyChatCompletions)
+
 	s.mux.HandleFunc("POST /api/v1/sessions", s.handleStartSession)
 	s.mux.HandleFunc("GET /api/v1/sessions/{id}", s.handleGetSession)
 	s.mux.HandleFunc("POST /api/v1/sessions/{id}/cancel", s.handleCancelSession)

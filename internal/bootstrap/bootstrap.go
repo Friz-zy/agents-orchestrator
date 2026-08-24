@@ -94,6 +94,8 @@ type Phase1 struct {
 	Run             *application.FastRun
 	Continuation    *application.Continuation
 	ProxyRegistry   *application.ProxyRegistry
+	ProxyKeys       *application.ProxyKeyService
+	ProxyGateway    *application.Gateway
 }
 
 // Open ensures the data directory exists, opens the SQLite store (running
@@ -220,6 +222,8 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 			return nil, rerr
 		}
 		p.ProxyRegistry = registry
+		p.ProxyKeys = application.NewProxyKeyService(store, ids, clock)
+		p.ProxyGateway = application.NewGateway(store, ids, clock, p.ProxyKeys, registry)
 	}
 	return p, nil
 }
@@ -250,6 +254,15 @@ func buildProxyRegistry(ctx context.Context, store *sqlite.Store, ids ports.IDGe
 	if err := registry.SeedFromConfig(ctx, configured); err != nil {
 		return nil, fmt.Errorf("bootstrap: provider registry: %w", err)
 	}
+	aliases := make(map[string][]ports.RoutingCandidate, len(proxy.Aliases))
+	for name, aliasCfg := range proxy.Aliases {
+		candidates := make([]ports.RoutingCandidate, 0, len(aliasCfg.Candidates))
+		for _, cand := range aliasCfg.Candidates {
+			candidates = append(candidates, ports.RoutingCandidate{Provider: cand.Provider, Model: cand.Model})
+		}
+		aliases[name] = candidates
+	}
+	registry.SeedAliases(aliases)
 	return registry, nil
 }
 

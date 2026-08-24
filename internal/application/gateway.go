@@ -1,0 +1,277 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rzv/agents-orchestrator/internal/domain"
+	"github.com/rzv/agents-orchestrator/internal/ports"
+)
+
+// Gateway orchestrates OpenAI-compatible client requests through the Stage
+// 5.1 registry (ROADMAP Phase 5.2/5.3 core): authenticate → authorize →
+// rate-limit → deterministic alias routing with bounded failover → invoke.
+//
+// Failover rule (ADR-017): candidates are tried only while NO bytes reached
+// the client; non-streaming completions satisfy that by construction, so this
+// slice serves non-streaming only — streaming endpoints arrive with 5.3's
+// accounting and the explicit interrupted-stream contract.
+type Gateway struct {
+	store    ports.Store
+	ids      ports.IDGenerator
+	clock    ports.Clock
+	keys     *ProxyKeyService
+	registry *ProxyRegistry
+	limiter  *fixedWindowLimiter
+}
+
+func NewGateway(store ports.Store, ids ports.IDGenerator, clock ports.Clock, keys *ProxyKeyService, registry *ProxyRegistry) *Gateway {
+	return &Gateway{store: store, ids: ids, clock: clock, keys: keys,
+		registry: registry, limiter: newFixedWindowLimiter()}
+}
+
+// ChatRequest is the normalized subset of the OpenAI wire format the gateway
+// accepts for non-streaming completions.
+type ChatRequest struct {
+	Model           string // alias name or "provider/model" direct pair
+	Messages        []ports.ProxyMessage
+	MaxOutputTokens int64
+}
+
+type ChatResult struct {
+	CorrelationID string
+	Provider      string
+	Model         string // resolved concrete model
+	Content       string
+	InputTokens   int64
+	OutputTokens  int64
+	LatencyMillis int64
+}
+
+var (
+	ErrProxyDisabled = errors.New("proxy gateway is not enabled")
+	ErrUnauthorized  = errors.New("gateway authorization failed")
+)
+
+func terminalFrom(err error, correlationID string) error {
+	var ce interface{ TerminalCode() domain.ProxyErrorCode }
+	if errors.As(err, &ce) {
+		terminal, terr := domain.NewProxyTerminalError(ce.TerminalCode(),
+			sanitizedClassMessage(ce.TerminalCode()), correlationID)
+		if terr == nil {
+			return terminal
+		}
+	}
+	terminal, terr := domain.NewProxyTerminalError(domain.ProxyErrNoHealthyCandidate,
+		"all eligible candidates failed", correlationID)
+	if terr != nil {
+		return err
+	}
+	return terminal
+}
+
+func sanitizedClassMessage(code domain.ProxyErrorCode) string {
+	switch code {
+	case domain.ProxyErrUpstreamAuth:
+		return "upstream rejected credentials"
+	case domain.ProxyErrRateLimitedQuota:
+		return "upstream rate limited"
+	default:
+		return "upstream request failed"
+	}
+}
+
+// AuthenticateKey exposes raw-key verification for transport layers without
+// letting them reach the key service directly.
+func (g *Gateway) AuthenticateKey(ctx context.Context, rawKey string) (domain.ProxyClientKey, error) {
+	key, err := g.keys.Authenticate(ctx, rawKey)
+	if err != nil {
+		return domain.ProxyClientKey{}, fmt.Errorf("%w: %s", ErrUnauthorized, ErrProxyKeyInvalid)
+	}
+	return key, nil
+}
+
+// Complete authenticates, authorizes and executes one non-streaming chat
+// completion across the alias candidate list.
+func (g *Gateway) Complete(ctx context.Context, rawKey string, req ChatRequest) (*ChatResult, error) {
+	key, err := g.keys.Authenticate(ctx, rawKey)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", ErrUnauthorized, ErrProxyKeyInvalid)
+	}
+	correlation := newCorrelationID(g.ids)
+	if !key.AliasAllowed(req.Model) {
+		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrAliasUnauthorized,
+			"model or alias outside client scope", correlation)
+	}
+	if err := g.limiter.allow(key.ID, key.RatePerMin); err != nil {
+		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrRateLimitedClient,
+			"client rate limit exceeded", correlation)
+	}
+
+	candidates, err := g.route(key, req.Model, correlation)
+	if err != nil {
+		return nil, err
+	}
+
+	messages := make([]ports.ProxyMessage, len(req.Messages))
+	copy(messages, req.Messages)
+	attempts := 0
+	var lastErr error
+	for _, cand := range candidates {
+		attempts++
+		credential, _, credErr := g.registry.CredentialFor(ctx, cand.Provider)
+		if credErr != nil {
+			lastErr = credErr
+			continue
+		}
+		invoker, invErr := g.registry.InvokerFor(cand.Provider)
+		if invErr != nil {
+			lastErr = invErr
+			continue
+		}
+		started := time.Now()
+		res, invokeErr := invoker.Invoke(ctx, ports.ProviderInvocationRequest{
+			CorrelationID:   correlation,
+			Provider:        cand.Provider,
+			Model:           cand.Model,
+			ClientPrincipal: key.Principal,
+			Messages:        messages,
+			MaxOutputTokens: req.MaxOutputTokens,
+		}, credential)
+		g.auditAttempt(correlation, key.Principal, req.Model, cand, res, started, attempts, invokeErr)
+		if invokeErr != nil {
+			lastErr = invokeErr
+			continue
+		}
+		return &ChatResult{
+			CorrelationID: correlation, Provider: cand.Provider, Model: cand.Model,
+			Content: res.Content, InputTokens: res.InputTokens,
+			OutputTokens:  res.OutputTokens,
+			LatencyMillis: time.Since(started).Milliseconds(),
+		}, nil
+	}
+	g.auditExhausted(correlation, key.Principal, req.Model, attempts)
+	return nil, terminalFrom(lastErr, correlation)
+}
+
+// route resolves the candidate list deterministically: direct pairs pass
+// through after scope check; aliases resolve from registry configuration.
+func (g *Gateway) route(key domain.ProxyClientKey, model, correlation string) ([]ports.RoutingCandidate, error) {
+	if provider, modelName, ok := strings.Cut(model, "/"); ok && provider != "" && modelName != "" {
+		return []ports.RoutingCandidate{{Provider: provider, Model: modelName}}, nil
+	}
+	aliasName := model
+	candidates := g.registry.AliasCandidates(aliasName)
+	if len(candidates) == 0 {
+		return nil, MustTerminalErrorWithCorrelation(domain.ProxyErrAliasUnknown,
+			fmt.Sprintf("alias %q is not configured", aliasName), correlation)
+	}
+	_ = key
+	return candidates, nil
+}
+
+func newCorrelationID(ids ports.IDGenerator) string {
+	raw, err := ids.New()
+	if err != nil {
+		return "corr-" + fmt.Sprint(time.Now().UnixNano())
+	}
+	return "corr-" + string(raw)
+}
+
+func (g *Gateway) auditOne(ctx context.Context, action, detail string) {
+	raw, err := g.ids.New()
+	if err != nil {
+		return
+	}
+	_ = g.store.Atomic(ctx, func(tx ports.Tx) error {
+		_, err := tx.AppendAudit(ctx, domain.AuditEvent{
+			ID:        domain.ID("audit_" + string(raw)),
+			Actor:     "proxy",
+			Action:    action,
+			Detail:    detail,
+			CreatedAt: g.clock.Now(),
+		})
+		return err
+	})
+}
+
+func (g *Gateway) auditAttempt(correlation, principal, requested string, cand ports.RoutingCandidate,
+	res ports.ProviderInvocationResult, started time.Time, attempt int, invokeErr error) {
+	status := "ok"
+	tokensIn, tokensOut := res.InputTokens, res.OutputTokens
+	if invokeErr != nil {
+		status = "failed"
+	}
+	detail := fmt.Sprintf("corr=%s principal=%q requested=%q provider=%s model=%s status=%s in=%d out=%d latency_ms=%d attempt=%d",
+		correlation, principal, requested, cand.Provider, cand.Model, status,
+		tokensIn, tokensOut, time.Since(started).Milliseconds(), attempt)
+	g.auditOne(context.Background(), "proxy.request_completed", detail)
+}
+
+func (g *Gateway) auditExhausted(correlation, principal, requested string, attempts int) {
+	g.auditOne(context.Background(), "proxy.request_exhausted",
+		fmt.Sprintf("corr=%s principal=%q requested=%q attempts=%d", correlation, principal, requested, attempts))
+}
+
+// fixedWindowLimiter is a bounded per-key fixed-window counter. In-memory on
+// purpose: durable quota accounting belongs to Stage 5.3; restart resets the
+// window, which is acceptable for the single-node MVP.
+type fixedWindowLimiter struct {
+	mu      sync.Mutex
+	windows map[string]*window
+}
+
+type window struct {
+	startUnix int64
+	count     int
+}
+
+func newFixedWindowLimiter() *fixedWindowLimiter {
+	return &fixedWindowLimiter{windows: map[string]*window{}}
+}
+
+func (l *fixedWindowLimiter) allow(keyID string, perMinute int) error {
+	now := time.Now().Unix() / 60
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if len(l.windows) > 4096 { // bound memory under key churn
+		for k, w := range l.windows {
+			if w.startUnix < now {
+				delete(l.windows, k)
+			}
+		}
+	}
+	w, ok := l.windows[keyID]
+	if !ok || w.startUnix != now {
+		l.windows[keyID] = &window{startUnix: now, count: 1}
+		return nil
+	}
+	if w.count >= perMinute {
+		return errors.New("rate limit exceeded")
+	}
+	w.count++
+	return nil
+}
+
+// MustTerminalError wraps NewProxyTerminalError for call sites where a valid
+// constant code guarantees success; a panic here is a programming error.
+func MustTerminalError(code domain.ProxyErrorCode, message string) error {
+	te, err := domain.NewProxyTerminalError(code, message, fmt.Sprint(time.Now().UnixNano()))
+	if err != nil {
+		panic(err)
+	}
+	return te
+}
+
+// MustTerminalErrorWithCorrelation is MustTerminalError with an explicit id.
+func MustTerminalErrorWithCorrelation(code domain.ProxyErrorCode, message, correlationID string) error {
+	te, err := domain.NewProxyTerminalError(code, message, correlationID)
+	if err != nil {
+		panic(err)
+	}
+	return te
+}

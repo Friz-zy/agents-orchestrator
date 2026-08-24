@@ -149,8 +149,12 @@ follow as separately gated phases.
 registry (credential lifecycle states, audited registration,
 vault-backed dispatch resolution), stdlib-only OpenAI-compatible adapter
 (invoke/stream/discover, sanitized taxonomy classification), and the
-`agents proxy providers` administrative surface. OIDC/device flows stay
-deferred.
+`agents proxy providers` administrative surface. **Phase 5.2 delivered** —
+/v1/models + non-streaming /v1/chat/completions behind scoped agentsk_
+client keys (verifier-only storage, once-shown plaintext, audited
+issue/revoke), alias-scoped authorization, per-key rate limiting, OpenAI
+error envelopes; streaming lands with 5.3 (501 guard meanwhile).
+OIDC/device flows stay deferred.
 
 **Build-vs-adopt decision (2026-08-24,
 [ADR-018](docs/adr/018-proxy-build-vs-adopt.md)):** evaluated litellm (MIT),

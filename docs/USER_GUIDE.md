@@ -361,6 +361,48 @@ provisioned worktree (isolated mode) or the project resource directory
 and never appear on the command line. Cancellation stops the container;
 restart reconciliation inspects it directly.
 
+## AI Provider Gateway (Stage 5.2)
+
+Enable it in config:
+
+```yaml
+provider_proxy:
+  enabled: true
+  providers:
+    - name: upstream-a
+      base_url: https://api.upstream.example/v1   # https required (loopback http ok)
+      credential_ref:
+        scope: project:<project_id>               # key lives ONLY in the vault
+        id: upstream-key
+      models: ["m-1"]
+  aliases:
+    senior:
+      candidates:
+        - provider: upstream-a
+          model: m-1
+```
+
+Issue a client key (plaintext shown exactly once):
+
+```bash
+agents proxy keys issue --data-dir ./data --principal opencode --alias senior
+agents proxy providers --data-dir ./data     # credential states, no secrets
+agents proxy keys list | revoke --id pkey_xxx
+```
+
+Point any OpenAI-compatible coding agent (opencode, kilocode, plain curl) at
+the daemon:
+
+```bash
+export OPENAI_BASE_URL=http://127.0.0.1:9191/v1
+export OPENAI_API_KEY=agentsk_<paste-once>
+```
+
+Requests authenticate via Bearer key, resolve aliases deterministically with
+bounded failover across candidates, and every attempt lands in the audit
+ledger as metadata only. Streaming responses are not served yet (Stage 5.3);
+clients receive a documented 501 envelope.
+
 ## Fast Run (`agents run`)
 
 Fast run resolves your current directory to a project and launches a session

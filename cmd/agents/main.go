@@ -40,6 +40,9 @@ Usage:
  	agents vault list                 list a project's secret references
  	agents run                        fast-run: resolve cwd to a project and launch (plans/006)
  	agents proxy providers            provider registry credential states (no secrets)
+ 	agents proxy keys issue|list|revoke
+ 	                                  gateway client API keys (verifier-only storage;
+ 	                                  plaintext shown once at issue time)
    agents audit read                 read the audit trail (--project PID scopes it;
 	                                   omit for the node-wide ledger)
   agents serve                      start the HTTP API server (Phase 4)

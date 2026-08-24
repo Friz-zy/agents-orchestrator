@@ -158,6 +158,26 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## Provider Proxy Stage 5.2 — Client API And Keys
+
+- **Gateway client keys**: `agentsk_…` credentials with verifier-only storage
+  (SHA-256), plaintext shown once at `agents proxy keys issue`, scoped by
+  alias list / direct "provider/model" grants and optional project binding;
+  wildcard covers configured aliases but never grants direct upstream access;
+  revocation is audited and immediately effective.
+- **OpenAI-compatible endpoints on `agents serve`**: GET /v1/models (scoped
+  listing) and POST /v1/chat/completions (non-streaming) with the standard
+  wire shape and OpenAI error envelopes — consumable unchanged by coding
+  agents such as opencode or kilocode via base_url override + Bearer key
+  (the compatibility acceptance for this stage). Streaming arrives with
+  Stage 5.3 and answers 501 until then, per the documented matrix.
+- **Gateway orchestration**: deterministic alias routing with bounded
+  candidate failover before any byte reaches the client, fixed-window
+  per-key rate limiting, correlation ids in every sanitized terminal error,
+  and metadata-only audit of each attempt (no message content).
+- Ingress bound 4 MiB; unknown provider-specific client fields are tolerated
+  on the wire while our own config contract stays strict.
+
 ## Provider Proxy Stage 5.1 — Registry And OpenAI-Compatible Adapter
 
 - **`internal/adapters/openaicompat`**: stdlib-only adapter implementing

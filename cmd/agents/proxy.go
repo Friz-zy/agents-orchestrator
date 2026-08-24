@@ -3,6 +3,9 @@ package main
 import (
 	"context"
 	"fmt"
+	"strings"
+
+	"github.com/rzv/agents-orchestrator/internal/application"
 )
 
 // runProxy exposes the provider-proxy administrative surface (ROADMAP
@@ -34,5 +37,79 @@ func runProxy(args []string, dataDir string) {
 		fmt.Printf("  state:    %s\n", s.CredentialState)
 		fmt.Printf("  enabled:  %t\n", s.Enabled)
 		fmt.Printf("  models:   %d allowlisted\n", len(s.Models))
+	}
+}
+
+// runProxyKeys manages gateway client API keys (ROADMAP Phase 5.2).
+//
+// Usage:
+//
+//	agents proxy keys issue --principal NAME [--alias A]... [--project ID] [--rate N]
+//	agents proxy keys list
+//	agents proxy keys revoke --id ID
+func runProxyKeys(args []string, dataDir string) {
+	if len(args) < 1 {
+		fatal("usage: agents proxy keys issue|list|revoke")
+	}
+	p1 := openPhase1(dataDir)
+	defer p1.Store.Close()
+	if p1.ProxyKeys == nil {
+		fatal("provider proxy is not enabled; set provider_proxy.enabled in config.yaml")
+	}
+
+	switch args[0] {
+	case "issue":
+		fs := parseFlags(args[1:])
+		principal := fs.must("principal")
+		var aliases []string
+		for _, entry := range strings.Split(mustFlagOrEmpty(fs, "alias"), ",") {
+			if strings.TrimSpace(entry) != "" {
+				aliases = append(aliases, entry)
+			}
+		}
+		rate := 60
+		if rateRaw := mustFlagOrEmpty(fs, "rate"); rateRaw != "" {
+			n := 0
+			if _, err := fmt.Sscanf(rateRaw, "%d", &n); err == nil && n > 0 {
+				rate = n
+			}
+		}
+		issued, err := p1.ProxyKeys.Issue(context.Background(), application.IssueKeyInput{
+			Principal:    principal,
+			Aliases:      aliases,
+			ProjectScope: mustFlagOrEmpty(fs, "project"),
+			RatePerMin:   rate,
+		})
+		if err != nil {
+			fatal("%v", err)
+		}
+		fmt.Printf("key id:     %s\n", issued.Record.ID)
+		fmt.Printf("principal:  %s\n", issued.Record.Principal)
+		fmt.Printf("aliases:    %s\n", issued.Record.Aliases)
+		fmt.Printf("rate/min:   %d\n", issued.Record.RatePerMin)
+		fmt.Printf("api key:    %s\n", issued.Plaintext)
+		fmt.Println("(store this value now; it is shown once and cannot be recovered)")
+	case "list":
+		keys, err := p1.ProxyKeys.List(context.Background())
+		if err != nil {
+			fatal("%v", err)
+		}
+		if len(keys) == 0 {
+			fmt.Println("no client keys")
+			return
+		}
+		for _, k := range keys {
+			fmt.Printf("id=%s principal=%s prefix=%s aliases=%s status=%s\n",
+				k.ID, k.Principal, k.Prefix, k.Aliases, k.Status)
+		}
+	case "revoke":
+		fs := parseFlags(args[1:])
+		id := fs.must("id")
+		if err := p1.ProxyKeys.Revoke(context.Background(), id); err != nil {
+			fatal("%v", err)
+		}
+		fmt.Printf("revoked key %s\n", id)
+	default:
+		fatal("unknown proxy keys subcommand %q; available: issue, list, revoke", args[0])
 	}
 }
