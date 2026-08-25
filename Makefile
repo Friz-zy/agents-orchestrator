@@ -80,6 +80,10 @@ smoke: tmp
 
 ci: fmt-check vet test-unit test-integration race schema-check smoke
 	@echo "=== All CI checks passed ==="
+	@$(MAKE) deps-audit
+
+deps-audit:
+	./scripts/deps-audit.sh
 
 clean:
 	rm -rf "$(GOTMPDIR)" "$(BINARY)"
