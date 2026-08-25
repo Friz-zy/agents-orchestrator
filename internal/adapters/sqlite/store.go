@@ -1059,3 +1059,79 @@ func (t *txn) DeleteBudgetReservation(ctx context.Context, correlationID string)
 	}
 	return nil
 }
+
+// listTaskRows returns up to limit newest tasks, newest first, optionally
+// scoped to one project (UI/list parity).
+func listTaskRows(ctx context.Context, q queryer, projectID domain.ID, limit int) ([]domain.Task, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	var rows *sql.Rows
+	var err error
+	if projectID == "" {
+		rows, err = q.QueryContext(ctx,
+			`SELECT id FROM tasks ORDER BY created_at DESC, id DESC LIMIT ?`, limit)
+	} else {
+		rows, err = q.QueryContext(ctx,
+			`SELECT id FROM tasks WHERE project_id = ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+			string(projectID), limit)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list tasks: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.Task{}
+	for rows.Next() {
+		var id domain.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("sqlite: scan task id: %w", err)
+		}
+		tk, err := getTaskRow(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, tk)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListTasks(ctx context.Context, projectID domain.ID, limit int) ([]domain.Task, error) {
+	return listTaskRows(ctx, s.db, projectID, limit)
+}
+func (t *txn) ListTasks(ctx context.Context, projectID domain.ID, limit int) ([]domain.Task, error) {
+	return listTaskRows(ctx, t.db, projectID, limit)
+}
+
+// listPendingApprovals returns open gates across all sessions, oldest first.
+func listPendingApprovals(ctx context.Context, q queryer, limit int) ([]domain.Approval, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	rows, err := q.QueryContext(ctx, `
+SELECT id FROM approvals WHERE status = 'pending'
+ORDER BY created_at ASC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("sqlite: list pending approvals: %w", err)
+	}
+	defer rows.Close()
+	out := []domain.Approval{}
+	for rows.Next() {
+		var id domain.ID
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("sqlite: scan approval id: %w", err)
+		}
+		a, err := getApprovalRow(ctx, q, id)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListPendingApprovals(ctx context.Context, limit int) ([]domain.Approval, error) {
+	return listPendingApprovals(ctx, s.db, limit)
+}
+func (t *txn) ListPendingApprovals(ctx context.Context, limit int) ([]domain.Approval, error) {
+	return listPendingApprovals(ctx, t.db, limit)
+}

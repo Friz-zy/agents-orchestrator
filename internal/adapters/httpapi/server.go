@@ -74,6 +74,11 @@ func (s *Server) register() {
 
 	// Projects
 	s.mux.HandleFunc("POST /api/v1/projects", s.handleCreateProject)
+	s.mux.HandleFunc("GET /api/v1/projects", s.handleListProjects)
+	s.mux.HandleFunc("GET /api/v1/tasks", s.handleListTasks)
+	s.mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
+	s.mux.HandleFunc("GET /api/v1/approvals", s.handleListPendingApprovals)
+	s.mux.HandleFunc("GET /api/v1/sessions/{id}/logs/stream", s.handleSessionLogStream)
 
 	// Tasks
 	s.mux.HandleFunc("POST /api/v1/tasks", s.handleCreateTask)

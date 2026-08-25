@@ -96,6 +96,11 @@ type Reader interface {
 	GetProxyClientKey(ctx context.Context, id string) (domain.ProxyClientKey, error)
 	GetProxyClientKeyByHash(ctx context.Context, keyHash string) (domain.ProxyClientKey, error)
 	ListProxyClientKeys(ctx context.Context) ([]domain.ProxyClientKey, error)
+	// ListTasks returns up to limit most-recent tasks, newest first, optionally
+	// scoped to one project (empty = all) — UI/list parity (Phase 5.x UI prep).
+	ListTasks(ctx context.Context, projectID domain.ID, limit int) ([]domain.Task, error)
+	// ListPendingApprovals returns open approval gates across all sessions.
+	ListPendingApprovals(ctx context.Context, limit int) ([]domain.Approval, error)
 	// SpentNano sums recorded usage cost for a principal (Phase 5.3 budgets).
 	SpentNano(ctx context.Context, principal string) (int64, error)
 	// ReservedNano sums open budget reservations for a principal so the

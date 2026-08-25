@@ -158,6 +158,15 @@ plane. Dates are based on the canonical implementation plan
   conversations persist on agentapi's loopback surface, not through our log
   store; our redaction pipeline covers everything that transits our store.
 
+## API Parity — Lists And Live Log Stream (UI prep)
+
+- New read endpoints: GET /api/v1/projects, GET /api/v1/tasks?project=,
+  GET /api/v1/sessions?project=&limit=, GET /api/v1/approvals (pending gates
+  across sessions).
+- GET /api/v1/sessions/{id}/logs/stream: Server-Sent Events live tail of the
+  redacted log store (offset-correct from stream start, terminal end event).
+  Prerequisite surface for TUI/web clients.
+
 ## Provider Proxy Stage 5.1 Follow-up — OAuth Engine And Any-Provider Model
 
 - **Interactive login flows**: config-driven `oauth_profiles[]` supporting
@@ -175,6 +184,15 @@ plane. Dates are based on the canonical implementation plan
   instances per kind with independent credentials is allowed; live /models
   discovery per provider at GET /api/v1/proxy/admin/providers/{name}/models.
 - Architecture reference: sst/opencode + KiloCode data-driven provider tables.
+
+## API Parity — Lists And Live Log Stream (UI prep)
+
+- New read endpoints: GET /api/v1/projects, GET /api/v1/tasks?project=,
+  GET /api/v1/sessions?project=&limit=, GET /api/v1/approvals (pending gates
+  across sessions).
+- GET /api/v1/sessions/{id}/logs/stream: Server-Sent Events live tail of the
+  redacted log store (offset-correct from stream start, terminal end event).
+  Prerequisite surface for TUI/web clients.
 
 ## Provider Proxy Stage 5.1 Follow-up + Any-Provider Model (Phase 20)
 
