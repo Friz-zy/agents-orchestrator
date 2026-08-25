@@ -167,6 +167,18 @@ plane. Dates are based on the canonical implementation plan
   redacted log store (offset-correct from stream start, terminal end event).
   Prerequisite surface for TUI/web clients.
 
+## RBAC — Role-Scoped Gateway Keys (Phase 5.2 follow-up)
+
+- Client keys gain a role: viewer (read surfaces), operator (invocation),
+  admin. Migration v12 backfills operator for existing keys.
+- Enforcement lives in the httpapi layer: /v1/chat/completions and
+  /v1/mcp/{server}/tools/call require operator rank; read surfaces
+  (/v1/models, /v1/usage, mcp tools list) stay viewer-accessible; role
+  checks precede resource-existence checks. CLI: `agents proxy keys issue
+  --role …`; issuance audit carries the role.
+- Ceiling documented: admin-plane authentication over the network remains
+  the separately-gated OIDC stage; local CLI/admin trust is unchanged.
+
 ## Provider Proxy Stage 5.1 Follow-up — OAuth Engine And Any-Provider Model
 
 - **Interactive login flows**: config-driven `oauth_profiles[]` supporting
@@ -193,6 +205,18 @@ plane. Dates are based on the canonical implementation plan
 - GET /api/v1/sessions/{id}/logs/stream: Server-Sent Events live tail of the
   redacted log store (offset-correct from stream start, terminal end event).
   Prerequisite surface for TUI/web clients.
+
+## RBAC — Role-Scoped Gateway Keys (Phase 5.2 follow-up)
+
+- Client keys gain a role: viewer (read surfaces), operator (invocation),
+  admin. Migration v12 backfills operator for existing keys.
+- Enforcement lives in the httpapi layer: /v1/chat/completions and
+  /v1/mcp/{server}/tools/call require operator rank; read surfaces
+  (/v1/models, /v1/usage, mcp tools list) stay viewer-accessible; role
+  checks precede resource-existence checks. CLI: `agents proxy keys issue
+  --role …`; issuance audit carries the role.
+- Ceiling documented: admin-plane authentication over the network remains
+  the separately-gated OIDC stage; local CLI/admin trust is unchanged.
 
 ## Provider Proxy Stage 5.1 Follow-up + Any-Provider Model (Phase 20)
 

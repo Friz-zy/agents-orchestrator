@@ -66,6 +66,34 @@ func proxyTerminalToHTTP(w http.ResponseWriter, err error) {
 	writeOpenAIError(w, http.StatusInternalServerError, "internal_error", "internal", "unexpected gateway failure")
 }
 
+// requireRole resolves the bearer key and enforces a minimum role rank.
+func (s *Server) requireRole(w http.ResponseWriter, r *http.Request, min string) (domain.ProxyClientKey, bool) {
+	gateway := s.p1.ProxyGateway
+	if gateway == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
+			"provider proxy is not enabled")
+		return domain.ProxyClientKey{}, false
+	}
+	key, err := gateway.AuthenticateKey(r.Context(), bearerKey(r))
+	if err != nil {
+		writeOpenAIError(w, http.StatusUnauthorized, "invalid_request_error", "invalid_api_key",
+			"invalid API key")
+		return key, false
+	}
+	rank := map[string]int{domain.ProxyRoleViewer: 1,
+		domain.ProxyRoleOperator: 2, domain.ProxyRoleAdmin: 3}
+	have := rank[key.Role]
+	if key.Role == "" {
+		have = rank[domain.ProxyRoleOperator] // legacy rows predate roles
+	}
+	if have < rank[min] {
+		writeOpenAIError(w, http.StatusForbidden, "proxy_error", "insufficient_role",
+			"key role does not permit this operation")
+		return key, false
+	}
+	return key, true
+}
+
 // bearerKey extracts the agentsk_ credential from Authorization header.
 func bearerKey(r *http.Request) string {
 	auth := r.Header.Get("Authorization")
@@ -121,6 +149,9 @@ type chatCompletionRequest struct {
 
 // handleProxyChatCompletions serves POST /v1/chat/completions (non-streaming).
 func (s *Server) handleProxyChatCompletions(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireRole(w, r, domain.ProxyRoleOperator); !ok {
+		return
+	}
 	gateway, _ := s.proxy()
 	if gateway == nil {
 		writeOpenAIError(w, http.StatusServiceUnavailable, "proxy_disabled", "proxy_disabled",
@@ -390,6 +421,9 @@ type mcpCallBody struct {
 
 // handleProxyMCPCall serves POST /v1/mcp/{server}/tools/call.
 func (s *Server) handleProxyMCPCall(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireRole(w, r, domain.ProxyRoleOperator); !ok {
+		return
+	}
 	registry := s.p1.MCPRegistry
 	_, serverName, ok := s.mcpContext(w, r)
 	if !ok {

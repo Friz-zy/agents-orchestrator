@@ -35,6 +35,7 @@ type IssueKeyInput struct {
 	Aliases      []string // empty ⇒ ["*"]
 	ProjectScope string
 	RatePerMin   int
+	Role         string // viewer | operator | admin; empty = operator
 }
 
 type IssuedKey struct {
@@ -94,6 +95,15 @@ func (s *ProxyKeyService) Issue(ctx context.Context, in IssueKeyInput) (IssuedKe
 	if rate <= 0 {
 		rate = 60
 	}
+	role := strings.TrimSpace(in.Role)
+	if role == "" {
+		role = domain.ProxyRoleOperator
+	}
+	switch role {
+	case domain.ProxyRoleViewer, domain.ProxyRoleOperator, domain.ProxyRoleAdmin:
+	default:
+		return IssuedKey{}, fmt.Errorf("proxy key: role %q is not recognized", role)
+	}
 	rawID, err := s.ids.New()
 	if err != nil {
 		return IssuedKey{}, err
@@ -105,7 +115,7 @@ func (s *ProxyKeyService) Issue(ctx context.Context, in IssueKeyInput) (IssuedKe
 	record := domain.ProxyClientKey{
 		ID: "pkey_" + string(rawID), Principal: principal, KeyHash: hash,
 		Prefix: prefix, Aliases: aliases, ProjectScope: strings.TrimSpace(in.ProjectScope),
-		RatePerMin: rate, Status: domain.ProxyKeyStatusActive,
+		RatePerMin: rate, Role: role, Status: domain.ProxyKeyStatusActive,
 		CreatedAt: s.clock.Now().Format(time.RFC3339Nano),
 	}
 	err = s.store.Atomic(ctx, func(tx ports.Tx) error {
@@ -120,7 +130,7 @@ func (s *ProxyKeyService) Issue(ctx context.Context, in IssueKeyInput) (IssuedKe
 			ID:        domain.ID("audit_" + string(auditRaw)),
 			Actor:     "admin",
 			Action:    "proxy.key_issued",
-			Detail:    fmt.Sprintf("issued key %s for principal %q aliases=%s", record.Prefix, principal, aliases),
+			Detail:    fmt.Sprintf("issued key %s for principal %q aliases=%s role=%s", record.Prefix, principal, aliases, role),
 			CreatedAt: s.clock.Now(),
 		})
 		return err

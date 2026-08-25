@@ -53,6 +53,9 @@ var schemaV10 string
 //go:embed schema_v11.sql
 var schemaV11 string
 
+//go:embed schema_v12.sql
+var schemaV12 string
+
 // migration is a single, versioned, forward-only schema change.
 type migration struct {
 	version int
@@ -74,6 +77,7 @@ var migrations = []migration{
 	{version: 9, sql: schemaV9},
 	{version: 10, sql: schemaV10},
 	{version: 11, sql: schemaV11},
+	{version: 12, sql: schemaV12},
 }
 
 // appliedMigrations reports which migration versions are recorded.

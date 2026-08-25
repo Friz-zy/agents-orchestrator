@@ -81,6 +81,7 @@ func runProxyKeys(args []string, dataDir string) {
 			Aliases:      aliases,
 			ProjectScope: mustFlagOrEmpty(fs, "project"),
 			RatePerMin:   rate,
+			Role:         mustFlagOrEmpty(fs, "role"),
 		})
 		if err != nil {
 			fatal("%v", err)
@@ -88,7 +89,7 @@ func runProxyKeys(args []string, dataDir string) {
 		fmt.Printf("key id:     %s\n", issued.Record.ID)
 		fmt.Printf("principal:  %s\n", issued.Record.Principal)
 		fmt.Printf("aliases:    %s\n", issued.Record.Aliases)
-		fmt.Printf("rate/min:   %d\n", issued.Record.RatePerMin)
+		fmt.Printf("rate/min:   %d\nrole:       %s\n", issued.Record.RatePerMin, issued.Record.Role)
 		fmt.Printf("api key:    %s\n", issued.Plaintext)
 		fmt.Println("(store this value now; it is shown once and cannot be recovered)")
 	case "list":

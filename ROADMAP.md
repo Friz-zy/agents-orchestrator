@@ -166,7 +166,10 @@ sst/opencode + KiloCode provider tables). Phase 5.1 follow-up delivered the same
 PKCE browser flows, vault-only token storage, auto-refresh on 401) and
 any-provider support via kind templates with N instances each and live
 model discovery. The Provider Proxy epic now includes ALL Phase 5.0–5.5
-stages plus their follow-ups. Remaining deferrals: cost reconciliation
+stages plus their follow-ups. RBAC delivered alongside: role-scoped gateway
+keys (viewer/operator/admin) with httpapi enforcement and matrix tests;
+networked multi-user admin plane (OIDC AuthN + full tenancy) remains a
+separately-gated stage. Remaining deferrals: cost reconciliation
 against async provider reports; dynamic MCP plugin loading stays out of
 scope by threat model.
 

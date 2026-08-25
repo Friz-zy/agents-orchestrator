@@ -15,6 +15,7 @@ type ProxyClientKey struct {
 	KeyHash      string // hex sha256 of raw secret
 	Prefix       string // first chars of raw secret for display, ≤ 16
 	Aliases      string // '*' (all) or JSON array of alias names / "provider/model"
+	Role         string // viewer | operator | admin
 	ProjectScope string // optional binding to one project
 	RatePerMin   int
 	BudgetNano   int64  // cumulative spend cap in nano-units; 0 = unlimited
@@ -26,6 +27,13 @@ type ProxyClientKey struct {
 const (
 	ProxyKeyStatusActive  = "active"
 	ProxyKeyStatusRevoked = "revoked"
+
+	// Role hierarchy for gateway client keys (Phase 5.2 RBAC): viewer reads,
+	// operator invokes, admin manages other keys.
+	ProxyRoleViewer   = "viewer"
+	ProxyRoleOperator = "operator"
+	ProxyRoleAdmin    = "admin"
+
 	// ProxyKeyPrefix is the recognizable raw-secret prefix consumed by
 	// OpenAI-compatible clients (opencode, kilocode, curl) via Bearer auth.
 	ProxyKeyPrefix = "agentsk_"
@@ -52,6 +60,11 @@ func ValidateProxyClientKey(k ProxyClientKey) error {
 	}
 	if k.RatePerMin <= 0 || k.RatePerMin > 10000 {
 		return errors.New("proxy key rate_per_min out of range [1,10000]")
+	}
+	switch k.Role {
+	case ProxyRoleViewer, ProxyRoleOperator, ProxyRoleAdmin, "":
+	default:
+		return fmt.Errorf("proxy key role %q is not recognized", k.Role)
 	}
 	if k.BudgetNano < 0 {
 		return errors.New("proxy key budget must not be negative")

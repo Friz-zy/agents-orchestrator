@@ -742,10 +742,10 @@ func proxyKeyRow(ctx context.Context, q queryer, id string) (domain.ProxyClientK
 	var k domain.ProxyClientKey
 	var projectScope, revokedAt sql.NullString
 	err := q.QueryRowContext(ctx, `
-SELECT id, principal, key_hash, prefix, aliases, COALESCE(project_scope,''), rate_per_min, budget_nano, status, created_at, COALESCE(revoked_at,'')
+SELECT id, principal, key_hash, prefix, aliases, COALESCE(project_scope,''), rate_per_min, budget_nano, role, status, created_at, COALESCE(revoked_at,'')
 FROM proxy_client_keys WHERE id = ?`, id).
 		Scan(&k.ID, &k.Principal, &k.KeyHash, &k.Prefix, &k.Aliases, &projectScope,
-			&k.RatePerMin, &k.BudgetNano, &k.Status, &k.CreatedAt, &revokedAt)
+			&k.RatePerMin, &k.BudgetNano, &k.Role, &k.Status, &k.CreatedAt, &revokedAt)
 	if err != nil {
 		return domain.ProxyClientKey{}, mapQueryErr(err, "proxy client key")
 	}
@@ -832,10 +832,10 @@ func (t *txn) CreateProxyClientKey(ctx context.Context, k domain.ProxyClientKey)
 		return mapExecErr(fmt.Errorf("invalid proxy client key: %w", err), "proxy client key")
 	}
 	_, err := t.db.ExecContext(ctx, `
-INSERT INTO proxy_client_keys (id, principal, key_hash, prefix, aliases, project_scope, rate_per_min, budget_nano, status, created_at, revoked_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+INSERT INTO proxy_client_keys (id, principal, key_hash, prefix, aliases, project_scope, rate_per_min, budget_nano, role, status, created_at, revoked_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		k.ID, k.Principal, k.KeyHash, k.Prefix, k.Aliases, k.ProjectScope,
-		k.RatePerMin, k.BudgetNano, k.Status, k.CreatedAt, k.RevokedAt)
+		k.RatePerMin, k.BudgetNano, k.Role, k.Status, k.CreatedAt, k.RevokedAt)
 	if err != nil {
 		return mapExecErr(err, "proxy client key")
 	}
