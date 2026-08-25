@@ -179,6 +179,15 @@ plane. Dates are based on the canonical implementation plan
 - Ceiling documented: admin-plane authentication over the network remains
   the separately-gated OIDC stage; local CLI/admin trust is unchanged.
 
+## TUI — Bubble Tea Operator Dashboard (Phase 23)
+
+- New binary `agents-tui` (dependency: charmbracelet/bubbletea v1.3.10, MIT,
+  checksums verified via sum.golang.org; govulncheck clean): tabs for
+  sessions/tasks/pending approvals, log tail of the selected session, session
+  cancel and approval decisions — all through existing use cases, so audit
+  and CAS semantics are inherited.
+- Headless model test drives Update/View against a real bootstrap container.
+
 ## Provider Proxy Stage 5.1 Follow-up — OAuth Engine And Any-Provider Model
 
 - **Interactive login flows**: config-driven `oauth_profiles[]` supporting
@@ -217,6 +226,15 @@ plane. Dates are based on the canonical implementation plan
   --role …`; issuance audit carries the role.
 - Ceiling documented: admin-plane authentication over the network remains
   the separately-gated OIDC stage; local CLI/admin trust is unchanged.
+
+## TUI — Bubble Tea Operator Dashboard (Phase 23)
+
+- New binary `agents-tui` (dependency: charmbracelet/bubbletea v1.3.10, MIT,
+  checksums verified via sum.golang.org; govulncheck clean): tabs for
+  sessions/tasks/pending approvals, log tail of the selected session, session
+  cancel and approval decisions — all through existing use cases, so audit
+  and CAS semantics are inherited.
+- Headless model test drives Update/View against a real bootstrap container.
 
 ## Provider Proxy Stage 5.1 Follow-up + Any-Provider Model (Phase 20)
 
