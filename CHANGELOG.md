@@ -179,6 +179,13 @@ plane. Dates are based on the canonical implementation plan
 - Ceiling documented: admin-plane authentication over the network remains
   the separately-gated OIDC stage; local CLI/admin trust is unchanged.
 
+## UI Plan — htmx Console And VS Code Extension Analysis (Phase 24)
+
+- docs/UI_PLAN.md: screen-by-screen mapping of KiloCode extension ideas onto
+  our API surface, a minimal htmx web-console plan (no npm/js toolchain —
+  vendored single-file htmx only), a VS Code extension MVP outline, and the
+  auth recommendation (admin key; RBAC enforcement already in httpapi).
+
 ## TUI — Bubble Tea Operator Dashboard (Phase 23)
 
 - New binary `agents-tui` (dependency: charmbracelet/bubbletea v1.3.10, MIT,
@@ -226,6 +233,13 @@ plane. Dates are based on the canonical implementation plan
   --role …`; issuance audit carries the role.
 - Ceiling documented: admin-plane authentication over the network remains
   the separately-gated OIDC stage; local CLI/admin trust is unchanged.
+
+## UI Plan — htmx Console And VS Code Extension Analysis (Phase 24)
+
+- docs/UI_PLAN.md: screen-by-screen mapping of KiloCode extension ideas onto
+  our API surface, a minimal htmx web-console plan (no npm/js toolchain —
+  vendored single-file htmx only), a VS Code extension MVP outline, and the
+  auth recommendation (admin key; RBAC enforcement already in httpapi).
 
 ## TUI — Bubble Tea Operator Dashboard (Phase 23)
 

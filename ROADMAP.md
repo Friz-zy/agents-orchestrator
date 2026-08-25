@@ -169,7 +169,8 @@ model discovery. The Provider Proxy epic now includes ALL Phase 5.0–5.5
 stages plus their follow-ups. RBAC delivered alongside: role-scoped gateway
 keys (viewer/operator/admin) with httpapi enforcement and matrix tests;
 networked multi-user admin plane (OIDC AuthN + full tenancy) remains a
-separately-gated stage. Remaining deferrals: cost reconciliation
+separately-gated stage. UI track planned: htmx web console + VS Code
+extension MVP (docs/UI_PLAN.md, no npm toolchain per product constraint). Remaining deferrals: cost reconciliation
 against async provider reports; dynamic MCP plugin loading stays out of
 scope by threat model.
 
