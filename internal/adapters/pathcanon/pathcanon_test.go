@@ -1,6 +1,7 @@
 package pathcanon
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -50,5 +51,30 @@ func TestCanonicalLocalURIRejectsEmpty(t *testing.T) {
 	c := New()
 	if _, err := c.CanonicalLocalURI("   "); err == nil {
 		t.Fatal("expected error for empty local uri, got nil")
+	}
+}
+
+func TestCanonicalExistingLocalURIResolvesPhysicalDirectory(t *testing.T) {
+	physical := t.TempDir()
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(physical, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	got, err := New().CanonicalExistingLocalURI(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != physical {
+		t.Fatalf("physical path = %q, want %q", got, physical)
+	}
+	if _, err := New().CanonicalExistingLocalURI(filepath.Join(physical, "missing")); err == nil {
+		t.Fatal("missing path accepted")
+	}
+	file := filepath.Join(physical, "file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New().CanonicalExistingLocalURI(file); err == nil {
+		t.Fatal("regular file accepted as a working directory")
 	}
 }

@@ -6,6 +6,7 @@ package pathcanon
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -13,7 +14,10 @@ import (
 )
 
 // Compile-time interface check.
-var _ ports.PathCanonicalizer = Canonicalizer{}
+var (
+	_ ports.PathCanonicalizer         = Canonicalizer{}
+	_ ports.ExistingPathCanonicalizer = Canonicalizer{}
+)
 
 // Canonicalizer resolves local paths to their canonical absolute form.
 type Canonicalizer struct{}
@@ -35,4 +39,32 @@ func (Canonicalizer) CanonicalLocalURI(raw string) (string, error) {
 		return "", fmt.Errorf("pathcanon: resolve %q: %w", raw, err)
 	}
 	return filepath.Clean(abs), nil
+}
+
+// CanonicalExistingLocalURI resolves an existing local path physically. It is
+// used for a caller's current directory so a forged PWD or a symlink spelling
+// cannot become the persisted project root. Registration keeps the older
+// lexical method above for compatibility with resources that may be created
+// before they exist.
+func (Canonicalizer) CanonicalExistingLocalURI(raw string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("pathcanon: existing local uri must not be empty")
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", fmt.Errorf("pathcanon: resolve existing path: %w", err)
+	}
+	resolved, err := filepath.EvalSymlinks(filepath.Clean(abs))
+	if err != nil {
+		return "", fmt.Errorf("pathcanon: resolve existing path")
+	}
+	resolved = filepath.Clean(resolved)
+	if !filepath.IsAbs(resolved) {
+		return "", fmt.Errorf("pathcanon: existing path is not absolute")
+	}
+	info, err := os.Stat(resolved)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("pathcanon: existing path is not a directory")
+	}
+	return resolved, nil
 }
