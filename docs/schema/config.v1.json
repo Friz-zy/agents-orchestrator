@@ -287,6 +287,13 @@
                 },
                 "type": "array"
               },
+              "container_image": {
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-fA-F]{64}$",
+                "type": "string"
+              },
+              "container_profile": {
+                "type": "string"
+              },
               "interactive": {
                 "type": "boolean"
               },
@@ -330,6 +337,15 @@
           "$schema": "http://json-schema.org/draft-07/schema#",
           "additionalProperties": false,
           "properties": {
+            "agentapi_host_port": {
+              "type": "integer"
+            },
+            "agentapi_port": {
+              "type": "integer"
+            },
+            "allow_host_network": {
+              "type": "boolean"
+            },
             "binary": {
               "enum": [
                 "docker",
@@ -337,10 +353,51 @@
               ],
               "type": "string"
             },
+            "config_dir": {
+              "type": "string"
+            },
             "image": {
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-fA-F]{64}$",
               "type": "string"
             },
             "mount_target": {
+              "type": "string"
+            },
+            "network_mode": {
+              "enum": [
+                "bridge",
+                "host"
+              ],
+              "type": "string"
+            },
+            "profiles": {
+              "additionalProperties": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "additionalProperties": false,
+                "properties": {
+                  "image": {
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-fA-F]{64}$",
+                    "type": "string"
+                  },
+                  "mount_target": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "image"
+                ],
+                "type": "object"
+              },
+              "type": "object"
+            },
+            "storage_volume": {
+              "type": "string"
+            },
+            "userns_mode": {
+              "enum": [
+                "host",
+                "keep-id"
+              ],
               "type": "string"
             }
           },

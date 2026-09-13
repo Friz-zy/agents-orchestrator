@@ -173,7 +173,7 @@ runner:
   timeout: 30m
   container:
     binary: podman
-    mount_target: /work
+    mount_target: /workspace
 `
 	// Missing image with the container runner selected must fail.
 	cfg, err := DecodeYAMLStrict([]byte(base))
@@ -184,7 +184,7 @@ runner:
 		t.Fatalf("missing image accepted: %v", err)
 	}
 
-	valid := base + "    image: localhost/agents:latest@sha256:abcd\n"
+	valid := base + "    image: localhost/agents@sha256:1111111111111111111111111111111111111111111111111111111111111111\n"
 	cfg, err = DecodeYAMLStrict([]byte(valid))
 	if err != nil {
 		t.Fatalf("valid decode: %v", err)
@@ -199,7 +199,7 @@ runner:
 		t.Fatalf("unsupported engine accepted: %v", err)
 	}
 
-	badTarget := strings.Replace(base, "mount_target: /work", "mount_target: ../escape", 1)
+	badTarget := strings.Replace(base, "mount_target: /workspace", "mount_target: ../escape", 1)
 	cfg, _ = DecodeYAMLStrict([]byte(badTarget))
 	if err := Validate(cfg); err == nil {
 		t.Fatalf("escaping mount target accepted")
@@ -217,7 +217,7 @@ runner:
   timeout: 30m
   container:
     binary: docker
-    image: alpine:3.20@sha256:abcd
+    image: alpine:3.20@sha256:1111111111111111111111111111111111111111111111111111111111111111
 run:
   profiles:
     in-container:

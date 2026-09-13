@@ -21,6 +21,19 @@ import (
 // Version is the only accepted config schema version.
 const Version = 1
 
+// Default images are immutable helper-runtime identities used by generated
+// configuration. The digest is authoritative; no mutable registry alias is an
+// execution identity.
+const (
+	DefaultSandboxMinImage  = "ghcr.io/friz-zy/agents-orchestrator-sandbox-min@sha256:1c8f178497d7b2912f2dc1dfb2b7cdfc030a366532b85a0377bcac56510b053b"
+	DefaultSandboxMaxImage  = "ghcr.io/friz-zy/agents-orchestrator-sandbox-all@sha256:b9ec971a2a9e3d3a9b395f86ec8ce5ee5a2d1fac1341f5354cd214a0d85e5903"
+	DefaultRunProfile       = "opencode-min"
+	DefaultContainerNetwork = "bridge"
+	DefaultContainerUserNS  = "host"
+	DefaultContainerVolume  = "podman-storage"
+	DefaultAgentAPIPort     = 3284
+)
+
 // Config is the root v1 node configuration. It is the single config contract.
 type Config struct {
 	Version int          `yaml:"version" json:"version"`
@@ -145,8 +158,8 @@ type NodeConfig struct {
 	Operator string `yaml:"operator" json:"operator" schemaEnum:"local"`
 }
 
-// RunnerConfig holds default runner settings. Phase 0 documents the contract
-// shell and tmux are local runners. Docker/k8s/scion remain deferred.
+// RunnerConfig holds default runner settings. Container is the generated
+// default; shell and tmux remain available as local compatibility runners.
 type RunnerConfig struct {
 	// Type selects the runner adapter.
 	Type string `yaml:"type" json:"type" schemaEnum:"shell,tmux,container"`
@@ -157,16 +170,49 @@ type RunnerConfig struct {
 }
 
 // ContainerConfig pins the external engine CLI and image for container runs.
-// No SDK dependency is used; supply-chain review reduces to the operator's
-// pinned image reference (digest form recommended).
+// No SDK dependency is used; supply-chain review requires the operator's
+// immutable digest-pinned image reference.
 type ContainerConfig struct {
 	// Binary is the engine CLI: docker or podman. Default docker.
 	Binary string `yaml:"binary,omitempty" json:"binary,omitempty" schemaEnum:",docker,podman"`
 	// Image is required when the node default or a profile selects the
-	// container runner. Digest-pinned references are recommended.
-	Image string `yaml:"image,omitempty" json:"image,omitempty"`
+	// container runner. References must be digest pinned.
+	Image string `yaml:"image,omitempty" json:"image,omitempty" schemaPattern:"^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-fA-F]{64}$"`
 	// MountTarget is the in-container path for the session directory.
-	// Default /workspace.
+	// The sandbox contract currently allowlists /workspace only.
+	MountTarget string `yaml:"mount_target,omitempty" json:"mount_target,omitempty"`
+	// ConfigDir is an optional operator-owned host directory bind-mounted
+	// read-only at /sandbox/config. An empty value asks bootstrap to create and
+	// use its dedicated data-dir/sandbox-config directory; it never means host
+	// HOME or an arbitrary inherited path.
+	ConfigDir string `yaml:"config_dir,omitempty" json:"config_dir,omitempty"`
+	// StorageVolume is the named volume used for nested rootless Podman layers.
+	// The v1 contract allowlists podman-storage so a config cannot redirect the
+	// helper to an arbitrary host path or existing volume.
+	StorageVolume string `yaml:"storage_volume,omitempty" json:"storage_volume,omitempty"`
+	// NetworkMode is the effective engine network mode. bridge is the default;
+	// host is an explicit fallback for engines that cannot provide the bridge
+	// path and must be paired with AllowHostNetwork.
+	NetworkMode      string `yaml:"network_mode,omitempty" json:"network_mode,omitempty" schemaEnum:",bridge,host"`
+	AllowHostNetwork bool   `yaml:"allow_host_network,omitempty" json:"allow_host_network,omitempty"`
+	// UserNSMode is explicit because Docker and Podman do not interpret
+	// userns=keep-id identically. Docker's generated default uses host userns
+	// together with the fixed non-root 1000:1000 container user; Podman may use
+	// keep-id when selected by the operator.
+	UserNSMode string `yaml:"userns_mode,omitempty" json:"userns_mode,omitempty" schemaEnum:",host,keep-id"`
+	// AgentAPI* follow the Compose sandbox contract. The host port is published
+	// only in bridge mode; host-network fallback uses the container port directly.
+	AgentAPIPort     int `yaml:"agentapi_port,omitempty" json:"agentapi_port,omitempty"`
+	AgentAPIHostPort int `yaml:"agentapi_host_port,omitempty" json:"agentapi_host_port,omitempty"`
+	// Profiles names approved helper images. A run profile selects one by name;
+	// Image remains the backwards-compatible node-wide fallback.
+	Profiles map[string]ContainerProfile `yaml:"profiles,omitempty" json:"profiles,omitempty"`
+}
+
+// ContainerProfile describes one approved helper runtime image. It contains
+// no credentials or host paths.
+type ContainerProfile struct {
+	Image       string `yaml:"image" json:"image" schemaPattern:"^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-fA-F]{64}$"`
 	MountTarget string `yaml:"mount_target,omitempty" json:"mount_target,omitempty"`
 }
 
@@ -194,6 +240,12 @@ type RunProfile struct {
 	// Mode pins the execution mode (ADR-011): current_worktree or
 	// isolated_worktree. Empty defers to the launch-time default.
 	Mode string `yaml:"mode,omitempty" json:"mode,omitempty" schemaEnum:",current_worktree,isolated_worktree"`
+	// ContainerProfile selects an approved image from runner.container.profiles.
+	// It is meaningful only when the resolved runner is container.
+	ContainerProfile string `yaml:"container_profile,omitempty" json:"container_profile,omitempty"`
+	// ContainerImage is an additive per-profile image override. It is useful for
+	// an operator-managed image that is not named in runner.container.profiles.
+	ContainerImage string `yaml:"container_image,omitempty" json:"container_image,omitempty" schemaPattern:"^[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-fA-F]{64}$"`
 	// AgentType turns the profile into a cli_agent profile (ADR-012): the
 	// command runs under an external coder/agentapi server. One of claude,
 	// codex, gemini, aider, goose, opencode, amp, cursor, copilot, q,
@@ -211,8 +263,8 @@ type RunProfile struct {
 	Model string `yaml:"model,omitempty" json:"model,omitempty"`
 }
 
-// RunConfig groups fast-run settings. Profiles are optional; when absent,
-// `agents run` fails with a clear configuration error instead of guessing.
+// RunConfig groups fast-run settings. Profiles are optional for backwards
+// compatibility; the generated config supplies safe OpenCode profiles.
 type RunConfig struct {
 	DefaultProfile string                `yaml:"default_profile,omitempty" json:"default_profile,omitempty"`
 	Profiles       map[string]RunProfile `yaml:"profiles,omitempty" json:"profiles,omitempty"`
@@ -230,11 +282,46 @@ func Default() Config {
 			Operator: "local",
 		},
 		Runner: RunnerConfig{
-			Type:    "shell",
+			Type:    "container",
 			Timeout: "1h",
+			Container: ContainerConfig{
+				Binary:           "docker",
+				Image:            DefaultSandboxMinImage,
+				MountTarget:      "/workspace",
+				StorageVolume:    DefaultContainerVolume,
+				NetworkMode:      DefaultContainerNetwork,
+				UserNSMode:       DefaultContainerUserNS,
+				AgentAPIPort:     DefaultAgentAPIPort,
+				AgentAPIHostPort: DefaultAgentAPIPort,
+				Profiles: map[string]ContainerProfile{
+					"min": {Image: DefaultSandboxMinImage},
+					"max": {Image: DefaultSandboxMaxImage},
+				},
+			},
 		},
 		Policy: PolicyConfig{
 			ApprovalRequired: false,
+		},
+		Run: RunConfig{
+			DefaultProfile: DefaultRunProfile,
+			Profiles: map[string]RunProfile{
+				"opencode-min": {
+					Runner:           "container",
+					Command:          []string{"opencode", "run"},
+					Mode:             "isolated_worktree",
+					ContainerProfile: "min",
+					Provider:         "opencode",
+					Model:            "free",
+				},
+				"opencode-max": {
+					Runner:           "container",
+					Command:          []string{"opencode", "run"},
+					Mode:             "isolated_worktree",
+					ContainerProfile: "max",
+					Provider:         "opencode",
+					Model:            "free",
+				},
+			},
 		},
 	}
 }

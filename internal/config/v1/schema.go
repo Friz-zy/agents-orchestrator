@@ -77,6 +77,9 @@ func jsonSchemaProperty(f reflect.StructField) map[string]any {
 	if enum := schemaEnumValues(f); enum != nil {
 		prop["enum"] = enum
 	}
+	if pattern, ok := f.Tag.Lookup("schemaPattern"); ok && pattern != "" {
+		prop["pattern"] = pattern
+	}
 	return prop
 }
 

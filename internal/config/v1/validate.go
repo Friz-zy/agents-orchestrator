@@ -2,6 +2,7 @@ package v1
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -35,7 +36,7 @@ func Validate(cfg Config) error {
 	if err := validateRunner(cfg.Runner); err != nil {
 		return fmt.Errorf("runner: %w", err)
 	}
-	if err := validateRun(cfg.Run); err != nil {
+	if err := validateRun(cfg.Run, cfg.Runner); err != nil {
 		return fmt.Errorf("run: %w", err)
 	}
 	if err := validateProxy(cfg.Proxy); err != nil {
@@ -44,7 +45,7 @@ func Validate(cfg Config) error {
 	return nil
 }
 
-func validateRun(r RunConfig) error {
+func validateRun(r RunConfig, nodeRunner RunnerConfig) error {
 	if len(r.Profiles) == 0 {
 		if strings.TrimSpace(r.DefaultProfile) != "" {
 			return fmt.Errorf("default_profile %q set without profiles", r.DefaultProfile)
@@ -52,13 +53,13 @@ func validateRun(r RunConfig) error {
 		return nil
 	}
 	for name, profile := range r.Profiles {
-		if strings.TrimSpace(name) == "" {
-			return fmt.Errorf("profile name must not be empty")
+		if !domain.ValidReferenceToken(name) {
+			return fmt.Errorf("profile name %q must be a reference token", name)
 		}
 		switch profile.Runner {
 		case "", "shell", "tmux", "container": // empty inherits the node default (ADR-014)/016
 		default:
-			return fmt.Errorf("profile %q: runner %q is not supported; only shell and tmux", name, profile.Runner)
+			return fmt.Errorf("profile %q: runner %q is not supported; use shell, tmux or container", name, profile.Runner)
 		}
 		if len(profile.Command) == 0 {
 			return fmt.Errorf("profile %q: command argv is required", name)
@@ -81,6 +82,28 @@ func validateRun(r RunConfig) error {
 		if err := validateAgentProfile(name, profile); err != nil {
 			return err
 		}
+		resolvedRunner := profile.Runner
+		if resolvedRunner == "" {
+			resolvedRunner = nodeRunner.Type
+		}
+		if profile.ContainerProfile != "" || profile.ContainerImage != "" {
+			if resolvedRunner != "container" {
+				return fmt.Errorf("profile %q: container profile/image requires the container runner", name)
+			}
+			if profile.ContainerProfile != "" && profile.ContainerImage != "" {
+				return fmt.Errorf("profile %q: set either container_profile or container_image, not both", name)
+			}
+			if profile.ContainerProfile != "" {
+				if _, ok := nodeRunner.Container.Profiles[profile.ContainerProfile]; !ok {
+					return fmt.Errorf("profile %q: unknown container profile %q", name, profile.ContainerProfile)
+				}
+			}
+			if profile.ContainerImage != "" && !validImageToken(profile.ContainerImage) {
+				return fmt.Errorf("profile %q: container image %q must be a digest-pinned image reference", name, profile.ContainerImage)
+			}
+		} else if resolvedRunner == "container" && strings.TrimSpace(nodeRunner.Container.Image) == "" {
+			return fmt.Errorf("profile %q: container runner requires a node image, container_profile, or container_image", name)
+		}
 		// Interactive consistency is enforced here only when the profile pins
 		// an explicit runner; inherited defaults are checked at composition
 		// time where the node default is known (ADR-014).
@@ -94,6 +117,9 @@ func validateRun(r RunConfig) error {
 		}
 	}
 	if strings.TrimSpace(r.DefaultProfile) != "" {
+		if !domain.ValidReferenceToken(r.DefaultProfile) {
+			return fmt.Errorf("default_profile %q must be a reference token", r.DefaultProfile)
+		}
 		if _, ok := r.Profiles[r.DefaultProfile]; !ok {
 			return fmt.Errorf("default_profile %q does not reference a defined profile", r.DefaultProfile)
 		}
@@ -121,13 +147,24 @@ func validateRunner(r RunnerConfig) error {
 	if strings.TrimSpace(r.Timeout) == "" {
 		return fmt.Errorf("timeout is required")
 	}
-	if _, err := time.ParseDuration(r.Timeout); err != nil {
+	timeout, err := time.ParseDuration(r.Timeout)
+	if err != nil {
 		return fmt.Errorf("timeout %q is not a valid Go duration: %w", r.Timeout, err)
+	}
+	if timeout <= 0 {
+		return fmt.Errorf("timeout must be positive")
+	}
+	if r.Type == "container" && timeout > 24*time.Hour {
+		return fmt.Errorf("container timeout must not exceed 24h")
 	}
 	return validateContainer(r.Container, r.Type == "container")
 }
 
 func validateContainer(c ContainerConfig, required bool) error {
+	binary := c.Binary
+	if binary == "" {
+		binary = "docker"
+	}
 	switch c.Binary {
 	case "", "docker", "podman":
 	default:
@@ -137,11 +174,85 @@ func validateContainer(c ContainerConfig, required bool) error {
 		return fmt.Errorf("container.image is required when the container runner is selected")
 	}
 	if strings.TrimSpace(c.Image) != "" && !validImageToken(c.Image) {
-		return fmt.Errorf("container.image %q contains characters outside [A-Za-z0-9.:/_-@]", c.Image)
+		return fmt.Errorf("container.image %q must be a digest-pinned image reference", c.Image)
 	}
-	if strings.TrimSpace(c.MountTarget) != "" &&
-		(!strings.HasPrefix(c.MountTarget, "/") || strings.Contains(c.MountTarget, "..")) {
-		return fmt.Errorf("container.mount_target %q must be an absolute in-container path without '..'", c.MountTarget)
+	if err := validateMountTarget("container.mount_target", c.MountTarget); err != nil {
+		return err
+	}
+	if strings.TrimSpace(c.ConfigDir) != "" {
+		if !filepath.IsAbs(c.ConfigDir) || filepath.Clean(c.ConfigDir) != c.ConfigDir || strings.Contains(c.ConfigDir, "..") || strings.ContainsRune(c.ConfigDir, '\x00') {
+			return fmt.Errorf("container.config_dir %q must be an absolute clean host directory path", c.ConfigDir)
+		}
+	}
+	if c.StorageVolume != "" && c.StorageVolume != DefaultContainerVolume {
+		return fmt.Errorf("container.storage_volume %q is not in the allowlist; use %q", c.StorageVolume, DefaultContainerVolume)
+	}
+	network := c.NetworkMode
+	if network == "" {
+		network = DefaultContainerNetwork
+	}
+	if network != "bridge" && network != "host" {
+		return fmt.Errorf("container.network_mode %q is not supported; use bridge or host", network)
+	}
+	if network == "host" && !c.AllowHostNetwork {
+		return fmt.Errorf("container.network_mode=host requires explicit allow_host_network=true fallback")
+	}
+	if network != "host" && c.AllowHostNetwork {
+		return fmt.Errorf("container.allow_host_network is valid only with network_mode=host")
+	}
+	userNS := c.UserNSMode
+	if userNS == "" {
+		if binary == "podman" {
+			userNS = "keep-id"
+		} else {
+			userNS = DefaultContainerUserNS
+		}
+	}
+	if binary == "docker" && userNS == "keep-id" {
+		return fmt.Errorf("container.userns_mode=keep-id is a Podman mode; Docker requires explicit host userns")
+	}
+	if userNS != "host" && userNS != "keep-id" {
+		return fmt.Errorf("container.userns_mode %q is not supported; use host or keep-id", userNS)
+	}
+	for field, port := range map[string]int{
+		"container.agentapi_port":      c.AgentAPIPort,
+		"container.agentapi_host_port": c.AgentAPIHostPort,
+	} {
+		if port != 0 && (port < 1024 || port > 65535) {
+			return fmt.Errorf("%s %d must be in range [1024, 65535]", field, port)
+		}
+	}
+	agentAPIPort := c.AgentAPIPort
+	if agentAPIPort == 0 {
+		agentAPIPort = DefaultAgentAPIPort
+	}
+	agentAPIHostPort := c.AgentAPIHostPort
+	if agentAPIHostPort == 0 {
+		agentAPIHostPort = agentAPIPort
+	}
+	if network == "host" && agentAPIHostPort != agentAPIPort {
+		return fmt.Errorf("container.agentapi_host_port %d must match container.agentapi_port %d in host network mode", agentAPIHostPort, agentAPIPort)
+	}
+	for name, profile := range c.Profiles {
+		if !domain.ValidReferenceToken(name) {
+			return fmt.Errorf("container profile %q must be a reference token", name)
+		}
+		if strings.TrimSpace(profile.Image) == "" || !validImageToken(profile.Image) {
+			return fmt.Errorf("container profile %q must use a digest-pinned image", name)
+		}
+		if err := validateMountTarget("container profile "+name+".mount_target", profile.MountTarget); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateMountTarget(field, target string) error {
+	if strings.TrimSpace(target) == "" {
+		return nil
+	}
+	if target != "/workspace" {
+		return fmt.Errorf("%s %q is not in the mount target allowlist; use /workspace", field, target)
 	}
 	return nil
 }
@@ -168,16 +279,26 @@ func isLoopbackHTTPBase(raw string) bool {
 	}
 }
 
-// validImageToken mirrors the adapter's image reference charset at config
-// validation time so misconfiguration fails before bootstrap.
+// validImageToken mirrors the adapter's immutable image-reference contract at
+// config validation time so mutable aliases cannot reach execution or a
+// persisted snapshot.
 func validImageToken(image string) bool {
-	if image == "" || len(image) > 512 {
+	if image == "" || len(image) > 512 || strings.HasPrefix(image, "/") || strings.HasPrefix(image, ".") || strings.Contains(image, "..") || strings.Contains(image, ":latest") {
 		return false
 	}
-	for _, c := range image {
+	digestAt := strings.LastIndex(image, "@sha256:")
+	if digestAt <= 0 || strings.Count(image, "@") != 1 || len(image)-digestAt-len("@sha256:") != 64 {
+		return false
+	}
+	for _, c := range image[digestAt+len("@sha256:"):] {
+		if !((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') || (c >= '0' && c <= '9')) {
+			return false
+		}
+	}
+	for _, c := range image[:digestAt] {
 		switch {
 		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
-		case c == '.' || c == ':' || c == '/' || c == '_' || c == '-' || c == '@':
+		case c == '.' || c == ':' || c == '/' || c == '_' || c == '-':
 		default:
 			return false
 		}

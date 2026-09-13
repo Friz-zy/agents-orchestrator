@@ -31,8 +31,8 @@ func TestDecodeYAMLStrictExample(t *testing.T) {
 	if cfg.Node.Operator != "local" {
 		t.Errorf("operator = %q, want local", cfg.Node.Operator)
 	}
-	if cfg.Runner.Type != "shell" {
-		t.Errorf("runner type = %q, want shell", cfg.Runner.Type)
+	if cfg.Runner.Type != "container" {
+		t.Errorf("runner type = %q, want container", cfg.Runner.Type)
 	}
 }
 
@@ -90,7 +90,7 @@ func TestValidateRejectsUnsupportedOperator(t *testing.T) {
 }
 
 func TestValidateRejectsUnsupportedRunnerType(t *testing.T) {
-	for _, rt := range []string{"docker", "kubernetes", "scion", ""} {
+	for _, rt := range []string{"kubernetes", "scion", ""} {
 		t.Run(rt, func(t *testing.T) {
 			cfg := Default()
 			cfg.Runner.Type = rt
@@ -114,6 +114,18 @@ func TestValidateRejectsEmptyTimeout(t *testing.T) {
 	cfg.Runner.Timeout = ""
 	if err := Validate(cfg); err == nil {
 		t.Fatal("expected error for empty timeout")
+	}
+}
+
+func TestValidateRejectsUnboundedContainerTimeout(t *testing.T) {
+	for _, timeout := range []string{"0s", "25h"} {
+		t.Run(timeout, func(t *testing.T) {
+			cfg := Default()
+			cfg.Runner.Timeout = timeout
+			if err := Validate(cfg); err == nil {
+				t.Fatalf("container timeout %q was accepted", timeout)
+			}
+		})
 	}
 }
 
@@ -173,7 +185,7 @@ func TestJSONSchemaRejectsUnknownProperty(t *testing.T) {
 
 func TestJSONSchemaRejectsInvalidEnum(t *testing.T) {
 	cfg := Default()
-	cfg.Runner.Type = "docker"
+	cfg.Runner.Type = "kubernetes"
 	jsonDoc, err := MarshalJSON(cfg)
 	if err != nil {
 		t.Fatalf("marshal json: %v", err)
