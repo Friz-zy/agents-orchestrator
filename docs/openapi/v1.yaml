@@ -1,12 +1,12 @@
-# Agents Orchestrator — OpenAPI v1 (Phase 0 contract only)
+# Agents Orchestrator — OpenAPI v1
 #
 # This document is a contract/spec artifact derived from application commands
-# (ADR-010). HTTP transport is NOT implemented in Phase 0; `agents serve` is a
-# Phase-4 deferral. The endpoints below describe the intended v1 surface so
-# that the CLI and the future HTTP adapter exercise identical use cases.
+# (ADR-010). The local HTTP adapter exposes the same application use cases as
+# the CLI; provider-specific routes are documented separately below.
 #
-# Phase 0 implemented commands: agents init, agents config validate.
-# Future phases add task, session, approval, artifact, audit endpoints.
+# The projectless run endpoint uses the same FastRun and StartSession use cases
+# as the CLI. `working_dir` is daemon-visible and must be an absolute path; an
+# HTTP client must not send a path that only exists in its own namespace.
 openapi: 3.0.3
 
 info:
@@ -15,20 +15,19 @@ info:
   description: |
     Self-hosted, single-node execution control plane (plan 005).
 
-    Phase 0 scope: configuration initialization and validation only.
-    No HTTP server is started; this document is a forward contract.
+    Local single-node HTTP adapter for the execution control plane.
   license:
     name: MPL-2.0
 
 servers:
   - url: http://localhost:9191/api/v1
-    description: Single-node local server (Phase 4; not implemented in Phase 0)
+    description: Single-node local server (loopback by default)
 
 paths:
   /health:
     get:
       summary: Health check
-      description: Phase 4 deferral. Returns service liveness.
+      description: Returns service liveness.
       responses:
         "200":
           description: Service is alive
@@ -81,6 +80,33 @@ paths:
               schema:
                 $ref: "#/components/schemas/Error"
 
+  /run:
+    post:
+      summary: Resolve a workspace and start a configured run profile
+      description: |
+        Equivalent to `agents run`: resolves an existing or dynamic Git/local
+        project, auto-creates a task when needed, selects a configured profile,
+        and starts the same audited session lifecycle. Git workspaces default
+        to isolated worktrees. A non-Git workspace is represented as local_dir
+        and runs only in validated current-directory mode.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RunRequest"
+      responses:
+        "201":
+          description: Run resolved and session created or gated for approval
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RunResponse"
+        "400":
+          description: Invalid or non-canonical working directory
+        "422":
+          description: Profile, project, workspace, or execution policy rejected
+
 components:
   schemas:
     InitRequest:
@@ -110,6 +136,80 @@ components:
           type: boolean
         config_path:
           type: string
+
+    RunRequest:
+      type: object
+      required: [working_dir]
+      additionalProperties: false
+      properties:
+        working_dir:
+          type: string
+          description: Absolute canonical path visible to the daemon
+        request:
+          type: string
+        project_id:
+          type: string
+        task_id:
+          type: string
+        profile:
+          type: string
+        mode:
+          type: string
+          enum: [current, isolated, current_worktree, isolated_worktree]
+        actor:
+          type: string
+        artifacts:
+          type: array
+          items:
+            type: string
+        secrets:
+          type: array
+          items:
+            $ref: "#/components/schemas/SecretBinding"
+
+    SecretBinding:
+      type: object
+      required: [name, secret_id, scope]
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+        secret_id:
+          type: string
+        scope:
+          type: string
+
+    RunResponse:
+      type: object
+      required: [id, task_id, project_id, runner_type, status, discovery_kind, workspace_kind, resource_type, snapshot_id, execution_mode]
+      properties:
+        id:
+          type: string
+        task_id:
+          type: string
+        project_id:
+          type: string
+        runner_type:
+          type: string
+        status:
+          type: string
+        discovery_kind:
+          type: string
+        workspace_kind:
+          type: string
+          enum: [git, non-git]
+        resource_type:
+          type: string
+          enum: [git_repo, local_dir]
+        snapshot_id:
+          type: string
+        execution_mode:
+          type: string
+          enum: [current_worktree, isolated_worktree]
+        tool_metadata:
+          type: object
+          additionalProperties:
+            type: string
 
     Error:
       type: object

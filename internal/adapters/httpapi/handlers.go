@@ -2,10 +2,14 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/rzv/agents-orchestrator/internal/application"
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 	"github.com/rzv/agents-orchestrator/internal/domain"
 )
 
@@ -59,13 +63,29 @@ type transitionRequest struct {
 }
 
 type startSessionRequest struct {
-	TaskID    string             `json:"task_id"`
-	Actor     string             `json:"actor,omitempty"`
-	Argv      []string           `json:"argv"`
-	BaseRef   string             `json:"base_ref,omitempty"`
-	Branch    string             `json:"branch,omitempty"`
-	Secrets   []secretBindingDTO `json:"secrets,omitempty"`
-	Artifacts []string           `json:"artifacts,omitempty"`
+	TaskID        string             `json:"task_id"`
+	Actor         string             `json:"actor,omitempty"`
+	Argv          []string           `json:"argv"`
+	BaseRef       string             `json:"base_ref,omitempty"`
+	Branch        string             `json:"branch,omitempty"`
+	Secrets       []secretBindingDTO `json:"secrets,omitempty"`
+	Artifacts     []string           `json:"artifacts,omitempty"`
+	ExecutionMode string             `json:"execution_mode,omitempty"`
+	RunnerType    string             `json:"runner_type,omitempty"`
+	Profile       string             `json:"profile,omitempty"`
+	ResourceRef   string             `json:"resource_ref,omitempty"`
+}
+
+type runRequest struct {
+	WorkingDir string             `json:"working_dir"`
+	Request    string             `json:"request,omitempty"`
+	ProjectID  string             `json:"project_id,omitempty"`
+	TaskID     string             `json:"task_id,omitempty"`
+	Profile    string             `json:"profile,omitempty"`
+	Mode       string             `json:"mode,omitempty"`
+	Actor      string             `json:"actor,omitempty"`
+	Secrets    []secretBindingDTO `json:"secrets,omitempty"`
+	Artifacts  []string           `json:"artifacts,omitempty"`
 }
 
 type secretBindingDTO struct {
@@ -75,15 +95,25 @@ type secretBindingDTO struct {
 }
 
 type sessionResponse struct {
-	ID         string `json:"id"`
-	TaskID     string `json:"task_id"`
-	ProjectID  string `json:"project_id"`
-	RunnerType string `json:"runner_type"`
-	Status     string `json:"status"`
-	CreatedBy  string `json:"created_by"`
-	CreatedAt  string `json:"created_at"`
-	UpdatedAt  string `json:"updated_at"`
-	Version    int    `json:"version"`
+	ID            string            `json:"id"`
+	TaskID        string            `json:"task_id"`
+	ProjectID     string            `json:"project_id"`
+	RunnerType    string            `json:"runner_type"`
+	Status        string            `json:"status"`
+	CreatedBy     string            `json:"created_by"`
+	CreatedAt     string            `json:"created_at"`
+	UpdatedAt     string            `json:"updated_at"`
+	Version       int               `json:"version"`
+	SnapshotID    string            `json:"snapshot_id,omitempty"`
+	ExecutionMode string            `json:"execution_mode,omitempty"`
+	ToolMetadata  map[string]string `json:"tool_metadata,omitempty"`
+}
+
+type runResponse struct {
+	sessionResponse
+	DiscoveryKind string `json:"discovery_kind"`
+	WorkspaceKind string `json:"workspace_kind"`
+	ResourceType  string `json:"resource_type"`
 }
 
 type retrySessionRequest struct {
@@ -176,6 +206,108 @@ func toSessionResponse(s domain.Session) sessionResponse {
 		RunnerType: string(s.RunnerType), Status: string(s.Status), CreatedBy: s.CreatedBy,
 		CreatedAt: s.CreatedAt.Format(timeRFC), UpdatedAt: s.UpdatedAt.Format(timeRFC), Version: s.Version,
 	}
+}
+
+func toStartedSessionResponse(result application.StartSessionResult) sessionResponse {
+	response := toSessionResponse(result.Session)
+	response.SnapshotID = string(result.Snapshot.ID)
+	response.ExecutionMode = string(result.Snapshot.ExecutionMode)
+	response.ToolMetadata = result.Snapshot.ToolMetadata
+	return response
+}
+
+func toRunResponse(result application.FastRunResult, started application.StartSessionResult) runResponse {
+	return runResponse{
+		sessionResponse: toStartedSessionResponse(started),
+		DiscoveryKind:   result.DiscoveryKind,
+		WorkspaceKind:   result.WorkspaceKind,
+		ResourceType:    string(result.Resource.Type),
+	}
+}
+
+func normalizeAPIMode(raw string) string {
+	switch strings.TrimSpace(raw) {
+	case "":
+		return ""
+	case "current":
+		return string(domain.ExecutionModeCurrent)
+	case "isolated":
+		return string(domain.ExecutionModeIsolated)
+	default:
+		return raw
+	}
+}
+
+func profileStartInput(cfg v1.Config, profileName string, requestedMode string, request string) (string, v1.RunProfile, string, []string, map[string]string, error) {
+	selection, err := application.ResolveRunProfile(cfg, profileName)
+	if err != nil {
+		return "", v1.RunProfile{}, "", nil, nil, err
+	}
+	profile := selection.Profile
+	if profile.AgentType != "" {
+		return "", v1.RunProfile{}, "", nil, nil, fmt.Errorf("run API does not support agentapi profiles")
+	}
+	mode := normalizeAPIMode(requestedMode)
+	if mode == "" {
+		mode = normalizeAPIMode(profile.Mode)
+	}
+	argv := append([]string(nil), profile.Command...)
+	if strings.TrimSpace(request) != "" {
+		argv = append(argv, request)
+	}
+	return selection.Name, profile, mode, argv, application.RunProfileToolMetadataForRunner(selection.Name, profile, selection.RunnerType), nil
+}
+
+func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
+	if s.p1 == nil || s.p1.Run == nil || s.p1.StartSession == nil {
+		writeError(w, http.StatusServiceUnavailable, "run unavailable")
+		return
+	}
+	var req runRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if strings.TrimSpace(req.WorkingDir) == "" || !filepath.IsAbs(req.WorkingDir) || filepath.Clean(req.WorkingDir) != req.WorkingDir {
+		writeError(w, http.StatusBadRequest, "working_dir must be an absolute canonical daemon-visible directory")
+		return
+	}
+	profileName, profile, mode, argv, metadata, err := profileStartInput(s.p1.Config, req.Profile, req.Mode, req.Request)
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, genericErr(err))
+		return
+	}
+	bindings := make([]application.SecretBinding, len(req.Secrets))
+	for i, binding := range req.Secrets {
+		bindings[i] = application.SecretBinding{Name: binding.Name, Ref: domain.SecretRef{ID: binding.SecretID, Scope: binding.Scope}}
+	}
+	resolved, err := s.p1.Run.Resolve(r.Context(), application.FastRunInput{
+		WorkingDir: req.WorkingDir, Request: req.Request, ProjectID: domain.ID(req.ProjectID), TaskID: domain.ID(req.TaskID),
+		Profile: profileName, ProfileProvider: profile.Provider, ProfileModel: profile.Model, Mode: mode,
+		ModeExplicit: strings.TrimSpace(req.Mode) != "" || strings.TrimSpace(profile.Mode) != "", Actor: defaultActor(req.Actor),
+	})
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, genericErr(err))
+		return
+	}
+	started, err := s.p1.StartSession.Execute(r.Context(), application.StartSessionInput{
+		TaskID: resolved.Task.ID, Actor: defaultActor(req.Actor), Argv: argv, Secrets: bindings, Artifacts: req.Artifacts,
+		ExecutionMode: resolved.Mode, RunnerType: string(profileRunnerType(s.p1.Config, profile)), Profile: profileName,
+		ResourceRef: resolved.ResourceRef, ToolMetadata: metadata,
+	})
+	if err != nil {
+		writeError(w, http.StatusUnprocessableEntity, genericErr(err))
+		return
+	}
+	writeJSON(w, http.StatusCreated, toRunResponse(resolved, started))
+}
+
+func profileRunnerType(cfg v1.Config, profile v1.RunProfile) domain.RunnerType {
+	typ := profile.Runner
+	if typ == "" {
+		typ = cfg.Runner.Type
+	}
+	return domain.RunnerType(typ)
 }
 
 // --- Handlers ---
@@ -276,15 +408,41 @@ func (s *Server) handleStartSession(w http.ResponseWriter, r *http.Request) {
 	for i, b := range req.Secrets {
 		bindings[i] = application.SecretBinding{Name: b.Name, Ref: domain.SecretRef{ID: b.SecretID, Scope: b.Scope}}
 	}
+	argv := append([]string(nil), req.Argv...)
+	runnerType := req.RunnerType
+	mode := normalizeAPIMode(req.ExecutionMode)
+	metadata := map[string]string(nil)
+	if req.Profile != "" {
+		selection, err := application.ResolveRunProfile(s.p1.Config, req.Profile)
+		if err != nil {
+			writeError(w, http.StatusUnprocessableEntity, genericErr(err))
+			return
+		}
+		if selection.Profile.AgentType != "" {
+			writeError(w, http.StatusUnprocessableEntity, "request rejected")
+			return
+		}
+		if runnerType == "" {
+			runnerType = string(selection.RunnerType)
+		}
+		if mode == "" {
+			mode = normalizeAPIMode(selection.Profile.Mode)
+		}
+		metadata = application.RunProfileToolMetadataForRunner(selection.Name, selection.Profile, selection.RunnerType)
+		if len(argv) == 0 {
+			argv = append(argv, selection.Profile.Command...)
+		}
+	}
 	result, err := s.p1.StartSession.Execute(r.Context(), application.StartSessionInput{
-		TaskID: domain.ID(req.TaskID), Actor: defaultActor(req.Actor), Argv: req.Argv, BaseRef: req.BaseRef,
-		Branch: req.Branch, Secrets: bindings, Artifacts: req.Artifacts,
+		TaskID: domain.ID(req.TaskID), Actor: defaultActor(req.Actor), Argv: argv, BaseRef: req.BaseRef,
+		Branch: req.Branch, Secrets: bindings, Artifacts: req.Artifacts, ExecutionMode: mode,
+		RunnerType: runnerType, Profile: req.Profile, ResourceRef: req.ResourceRef, ToolMetadata: metadata,
 	})
 	if err != nil {
 		writeError(w, http.StatusUnprocessableEntity, genericErr(err))
 		return
 	}
-	writeJSON(w, http.StatusCreated, toSessionResponse(result.Session))
+	writeJSON(w, http.StatusCreated, toStartedSessionResponse(result))
 }
 
 func (s *Server) handleGetSession(w http.ResponseWriter, r *http.Request) {

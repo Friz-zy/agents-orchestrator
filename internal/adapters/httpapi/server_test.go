@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rzv/agents-orchestrator/internal/bootstrap"
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 	"github.com/rzv/agents-orchestrator/internal/domain"
 )
 
@@ -38,6 +40,27 @@ func setupTestServer(t *testing.T) (*Server, string) {
 		t.Fatal(err)
 	}
 	if _, err := container.Init.Execute(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dataDir, "config.yaml")
+	config, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := v1.DecodeYAMLStrict(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Runner.Type = "shell"
+	cfg.Run.DefaultProfile = "api-shell"
+	cfg.Run.Profiles = map[string]v1.RunProfile{"api-shell": {
+		Runner: "shell", Command: []string{"/bin/echo"}, Mode: "current_worktree",
+	}}
+	config, err = v1.MarshalYAML(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, config, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	p1, err := container.Open(context.Background())
@@ -105,6 +128,24 @@ func TestProjectTaskSessionFlow(t *testing.T) {
 	json.Unmarshal(rec.Body.Bytes(), &sess)
 	if sess.ID == "" {
 		t.Fatal("empty session id")
+	}
+}
+
+func TestProjectlessRunEndpointUsesExplicitNonGitCurrentMode(t *testing.T) {
+	srv, _ := setupTestServer(t)
+	plain, err := os.MkdirTemp("/tmp", "agents-http-nongit-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(plain) })
+	rec := postJSON(srv.Handler(), "/api/v1/run", `{"working_dir":"`+plain+`","profile":"api-shell","request":"hello"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("projectless run: status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	for _, want := range []string{`"workspace_kind":"non-git"`, `"resource_type":"local_dir"`, `"execution_mode":"current_worktree"`, `"discovery_kind":"created"`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Fatalf("projectless response missing %s: %s", want, rec.Body.String())
+		}
 	}
 }
 
