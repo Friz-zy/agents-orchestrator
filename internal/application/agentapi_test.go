@@ -13,9 +13,20 @@ func TestComposeAgentAPIArgv(t *testing.T) {
 	if err != nil {
 		t.Fatalf("compose: %v", err)
 	}
-	want := []string{"agentapi", "server", "--port", "3284", "--type", "claude", "claude", "--flag"}
+	want := []string{"agentapi", "server", "--port", "3284", "--type", "claude", "--", "claude", "--flag"}
 	if !reflect.DeepEqual(argv, want) {
 		t.Fatalf("argv = %v, want %v", argv, want)
+	}
+	separatorIndex := -1
+	separatorCount := 0
+	for i, arg := range argv {
+		if arg == "--" {
+			separatorIndex = i
+			separatorCount++
+		}
+	}
+	if separatorCount != 1 || separatorIndex != 6 {
+		t.Fatalf("separator count/index = %d/%d, want 1/6", separatorCount, separatorIndex)
 	}
 
 	if _, err := ComposeAgentAPIArgv("/opt/agentapi", "custom", 1, []string{"/bin/fake"}); err != nil {

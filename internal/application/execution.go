@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -57,6 +58,8 @@ type StartSessionInput struct {
 	Artifacts     []string
 	ExecutionMode string            // "", "isolated_worktree" (default) or "current_worktree" (ADR-011)
 	RunnerType    string            // "", or a profile-selected runner (ADR-014); empty = node default
+	Profile       string            // optional immutable run-profile identity
+	ResourceRef   string            // optional canonical resource selected by FastRun
 	ToolMetadata  map[string]string // non-secret tool facts persisted with the snapshot (ADR-012)
 }
 type StartSessionResult struct {
@@ -73,18 +76,39 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 	if len(in.Argv) == 0 || strings.TrimSpace(in.Argv[0]) == "" {
 		return StartSessionResult{}, fmt.Errorf("start session: argv is required")
 	}
+	if uc.store == nil || uc.runners == nil || uc.worktrees == nil || uc.vault == nil || uc.logs == nil {
+		return StartSessionResult{}, fmt.Errorf("start session: execution dependencies unavailable")
+	}
 	executionMode, err := domain.NormalizeExecutionMode(domain.ExecutionMode(in.ExecutionMode))
 	if err != nil {
 		return StartSessionResult{}, fmt.Errorf("start session: %w", err)
 	}
 	in.ExecutionMode = string(executionMode)
 	requestedType := domain.RunnerType(strings.TrimSpace(in.RunnerType))
-	resolvedRunner := uc.runners.Default()
-	if requestedType != "" {
-		resolvedRunner, err = uc.runners.RunnerFor(requestedType)
-		if err != nil {
-			return StartSessionResult{}, fmt.Errorf("start session: %w", err)
+	var resolvedRunner ports.Runner
+	if in.Profile != "" {
+		if profiled, ok := uc.runners.(ports.ProfileRunnerResolver); ok {
+			resolvedRunner, err = profiled.RunnerForProfile(in.Profile, requestedType)
+			if err != nil {
+				return StartSessionResult{}, fmt.Errorf("start session: %w", err)
+			}
 		}
+	}
+	if resolvedRunner == nil {
+		if requestedType == "" {
+			resolvedRunner = uc.runners.Default()
+			if resolvedRunner == nil {
+				return StartSessionResult{}, fmt.Errorf("start session: default runner unavailable")
+			}
+		} else {
+			resolvedRunner, err = uc.runners.RunnerFor(requestedType)
+			if err != nil {
+				return StartSessionResult{}, fmt.Errorf("start session: %w", err)
+			}
+		}
+	}
+	if resolvedRunner == nil {
+		return StartSessionResult{}, fmt.Errorf("start session: selected runner unavailable")
 	}
 	requestedType = resolvedRunner.Type()
 	if in.BaseRef == "" {
@@ -107,13 +131,25 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 	if len(in.Environment) != 0 {
 		return StartSessionResult{}, fmt.Errorf("start session: caller environment values are not permitted")
 	}
-	if uc.runners == nil || uc.worktrees == nil || uc.vault == nil || uc.logs == nil {
-		return StartSessionResult{}, fmt.Errorf("start session: execution dependencies unavailable")
-	}
 	for _, v := range in.Argv {
 		if strings.ContainsRune(v, '\x00') {
 			return StartSessionResult{}, fmt.Errorf("start session: argv contains NUL")
 		}
+	}
+	in.ToolMetadata = mergeRunMetadata(in.ToolMetadata, in.Profile)
+	if imageRunner, ok := resolvedRunner.(interface{ Image() string }); ok && imageRunner.Image() != "" {
+		if in.ToolMetadata == nil {
+			in.ToolMetadata = map[string]string{}
+		}
+		in.ToolMetadata[domain.ToolMetadataContainerImage] = imageRunner.Image()
+	}
+	if contract, ok := resolvedRunner.(ports.ContainerRuntimeContract); ok {
+		if err := recordContainerRuntimeMetadata(&in, contract); err != nil {
+			return StartSessionResult{}, err
+		}
+	}
+	if _, err := uc.executionResourceForTask(ctx, in.TaskID, in.ResourceRef, executionMode); err != nil {
+		return StartSessionResult{}, err
 	}
 	// The configured local runners are the only approved ones. No policy scripts.
 	if requestedType != domain.RunnerTypeShell && requestedType != domain.RunnerTypeTmux && requestedType != domain.RunnerTypeContainer {
@@ -162,8 +198,9 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 		if err != nil {
 			return err
 		}
-		if len(resources) != 1 || resources[0].Type != domain.ResourceTypeGitRepo || !filepath.IsAbs(resources[0].URI) {
-			return fmt.Errorf("start session: policy requires one canonical local git resource")
+		resource, err := selectExecutionResource(resources, in.ResourceRef, executionMode)
+		if err != nil {
+			return err
 		}
 		for _, binding := range in.Secrets {
 			if binding.Ref.ID == "" || binding.Ref.Scope != "project:"+string(task.ProjectID) {
@@ -177,14 +214,14 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 			refs = append(refs, b.Ref)
 			envNames = append(envNames, b.Name)
 		}
-		snap := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapRaw)), SessionID: session.ID, RunnerType: requestedType, ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: envNames, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUser, ExecutionMode: executionMode, ToolMetadata: copyToolMetadata(in.ToolMetadata), CreatedAt: now}
+		snap := buildSnapshot(domain.ID("snap_"+string(snapRaw)), session.ID, requestedType, resource.URI, refs, envNames, in, policyLocalSingleUser, executionMode, now)
 		if err := tx.CreateSession(ctx, session); err != nil {
 			return err
 		}
 		if err := tx.CreateSnapshot(ctx, snap); err != nil {
 			return err
 		}
-		if _, err := tx.AppendAudit(ctx, domain.AuditEvent{ID: domain.ID("audit_" + string(auditRaw)), ProjectID: task.ProjectID, TaskID: &task.ID, SessionID: &session.ID, Actor: in.Actor, Action: "session.policy_allowed", Detail: auditDetail("%s launch policy allowed; secret references=%d", requestedType, len(refs)), CreatedAt: now}); err != nil {
+		if _, err := tx.AppendAudit(ctx, domain.AuditEvent{ID: domain.ID("audit_" + string(auditRaw)), ProjectID: task.ProjectID, TaskID: &task.ID, SessionID: &session.ID, Actor: in.Actor, Action: "session.policy_allowed", Detail: launchMetadataDetail(fmt.Sprintf("%s launch policy allowed; secret references=%d", requestedType, len(refs)), in), CreatedAt: now}); err != nil {
 			return err
 		}
 		result = StartSessionResult{session, snap}
@@ -196,9 +233,141 @@ func (uc *StartSession) Execute(ctx context.Context, in StartSessionInput) (resu
 	return uc.launch(ctx, resolvedRunner, result.Session, result.Snapshot, in.Actor, in.Secrets)
 }
 
+func (uc *StartSession) executionResourceForTask(ctx context.Context, taskID domain.ID, resourceRef string, mode domain.ExecutionMode) (domain.Resource, error) {
+	task, err := uc.store.GetTask(ctx, taskID)
+	if err != nil {
+		if errors.Is(err, ports.ErrNotFound) {
+			return domain.Resource{}, ErrTaskNotFound
+		}
+		return domain.Resource{}, err
+	}
+	resources, err := uc.store.ListResources(ctx, task.ProjectID)
+	if err != nil {
+		return domain.Resource{}, err
+	}
+	return selectExecutionResource(resources, resourceRef, mode)
+}
+
+func selectExecutionResource(resources []domain.Resource, resourceRef string, mode domain.ExecutionMode) (domain.Resource, error) {
+	var selected domain.Resource
+	if strings.TrimSpace(resourceRef) != "" {
+		for _, resource := range resources {
+			if resource.URI == resourceRef {
+				selected = resource
+				break
+			}
+		}
+		if selected.ID == "" {
+			return domain.Resource{}, fmt.Errorf("start session: selected execution resource was not found")
+		}
+	} else {
+		if len(resources) != 1 {
+			return domain.Resource{}, fmt.Errorf("start session: policy requires one executable local resource")
+		}
+		selected = resources[0]
+	}
+	if strings.ContainsRune(selected.URI, '\x00') || !filepath.IsAbs(selected.URI) || filepath.Clean(selected.URI) != selected.URI || domain.IsRemoteURI(selected.URI) {
+		return domain.Resource{}, fmt.Errorf("start session: resource must be a canonical local path")
+	}
+	switch selected.Type {
+	case domain.ResourceTypeGitRepo:
+		return selected, nil
+	case domain.ResourceTypeLocalDir:
+		if mode != domain.ExecutionModeCurrent {
+			return domain.Resource{}, fmt.Errorf("start session: non-Git local_dir resources require current-directory mode")
+		}
+		return selected, nil
+	default:
+		return domain.Resource{}, fmt.Errorf("start session: resource type %q is not executable", selected.Type)
+	}
+}
+
+func buildSnapshot(id, sessionID domain.ID, runnerType domain.RunnerType, resourceURI string, refs []domain.SecretRef, environment []string, in StartSessionInput, policy string, mode domain.ExecutionMode, now time.Time) domain.ExecutionSnapshot {
+	return domain.ExecutionSnapshot{
+		ID:            id,
+		SessionID:     sessionID,
+		RunnerType:    runnerType,
+		ResourceRef:   resourceURI,
+		SecretRefs:    append([]domain.SecretRef(nil), refs...),
+		Command:       append([]string(nil), in.Argv...),
+		Environment:   append([]string(nil), environment...),
+		ArtifactPaths: append([]string(nil), in.Artifacts...),
+		BaseRef:       in.BaseRef,
+		Branch:        in.Branch,
+		Policy:        policy,
+		ExecutionMode: mode,
+		ToolMetadata:  copyToolMetadata(in.ToolMetadata),
+		CreatedAt:     now,
+	}
+}
+
+func mergeRunMetadata(meta map[string]string, profile string) map[string]string {
+	out := copyToolMetadata(meta)
+	if profile == "" {
+		return out
+	}
+	if out == nil {
+		out = map[string]string{}
+	}
+	out[domain.ToolMetadataProfile] = profile
+	if out[domain.ToolMetadataSetupHook] == "" {
+		out[domain.ToolMetadataSetupHook] = domain.WorktreeSetupHook
+	}
+	return out
+}
+
+func launchMetadataDetail(base string, in StartSessionInput) string {
+	detail := base + " mode=" + in.ExecutionMode
+	if in.Profile != "" && domain.ValidReferenceToken(in.Profile) {
+		detail += " profile=" + in.Profile
+	}
+	if profile := in.ToolMetadata[domain.ToolMetadataContainerProfile]; domain.ValidReferenceToken(profile) {
+		detail += " container_profile=" + profile
+	}
+	if mode := in.ToolMetadata[domain.ToolMetadataNetworkMode]; mode == "bridge" || mode == "host" {
+		detail += " network_mode=" + mode
+	}
+	return detail
+}
+
+func recordContainerRuntimeMetadata(in *StartSessionInput, contract ports.ContainerRuntimeContract) error {
+	image := contract.Image()
+	if !digestPinnedImageReference(image) {
+		return fmt.Errorf("start session: container image identity must be digest pinned")
+	}
+	network := contract.NetworkMode()
+	if network != "bridge" && network != "host" {
+		return fmt.Errorf("start session: container reported unsupported network mode")
+	}
+	userNS := contract.UserNSMode()
+	if userNS != "host" && userNS != "keep-id" {
+		return fmt.Errorf("start session: container reported unsupported userns mode")
+	}
+	if contract.AgentAPIPort() < 1024 || contract.AgentAPIPort() > 65535 || contract.AgentAPIHostPort() < 1024 || contract.AgentAPIHostPort() > 65535 {
+		return fmt.Errorf("start session: container reported invalid AgentAPI port contract")
+	}
+	if network == "host" && contract.AgentAPIHostPort() != contract.AgentAPIPort() {
+		return fmt.Errorf("start session: host network AgentAPI host port must match container port")
+	}
+	if in.ToolMetadata == nil {
+		in.ToolMetadata = map[string]string{}
+	}
+	in.ToolMetadata[domain.ToolMetadataNetworkMode] = network
+	in.ToolMetadata[domain.ToolMetadataUserNSMode] = userNS
+	in.ToolMetadata[domain.ToolMetadataAgentAPIPort] = strconv.Itoa(contract.AgentAPIPort())
+	in.ToolMetadata[domain.ToolMetadataAgentAPIHostPort] = strconv.Itoa(contract.AgentAPIHostPort())
+	if in.ToolMetadata[domain.ToolMetadataProtocol] == "" {
+		in.ToolMetadata[domain.ToolMetadataProtocol] = "coder-agentapi"
+	}
+	return nil
+}
+
 // StartExisting launches a queued retry successor from its persisted immutable
 // snapshot. It accepts no caller-provided argv, branch, refs, or environment.
 func (uc *StartSession) StartExisting(ctx context.Context, sessionID domain.ID, actor string) (result StartSessionResult, err error) {
+	if uc.store == nil || uc.runners == nil || uc.worktrees == nil || uc.vault == nil || uc.logs == nil {
+		return StartSessionResult{}, fmt.Errorf("start session: execution dependencies unavailable")
+	}
 	session, err := uc.store.GetSession(ctx, sessionID)
 	if err != nil {
 		return StartSessionResult{}, err
@@ -213,9 +382,19 @@ func (uc *StartSession) StartExisting(ctx context.Context, sessionID domain.ID, 
 	if err := validateArtifactPaths(snapshot.ArtifactPaths); err != nil {
 		return StartSessionResult{}, err
 	}
-	existingRunner, err := uc.runners.RunnerFor(snapshot.RunnerType)
+	if err := uc.validateSnapshotMaterial(ctx, snapshot, actor); err != nil {
+		return StartSessionResult{}, err
+	}
+	existingRunner, err := runnerForSnapshot(uc.runners, snapshot)
 	if err != nil {
-		return StartSessionResult{}, fmt.Errorf("start session: retry runner unavailable: %w", err)
+		return StartSessionResult{}, fmt.Errorf("start session: retry runner unavailable")
+	}
+	mode, err := domain.NormalizeExecutionMode(snapshot.ExecutionMode)
+	if err != nil {
+		return StartSessionResult{}, fmt.Errorf("start session: %w", err)
+	}
+	if _, err := uc.executionResourceForTask(ctx, session.TaskID, snapshot.ResourceRef, mode); err != nil {
+		return StartSessionResult{}, err
 	}
 	if session.Status == domain.SessionStatusWaitingApproval {
 		// A retry inherits a fresh pending approval. Returning its durable state is
@@ -238,10 +417,109 @@ func (uc *StartSession) StartExisting(ctx context.Context, sessionID domain.ID, 
 	if err != nil {
 		return StartSessionResult{}, err
 	}
-	if err := uc.validateSnapshotMaterial(ctx, snapshot, actor); err != nil {
-		return StartSessionResult{}, err
-	}
 	return uc.launch(ctx, existingRunner, session, snapshot, actor, bindings)
+}
+
+func runnerForSnapshot(resolver ports.RunnerResolver, snapshot domain.ExecutionSnapshot) (ports.Runner, error) {
+	profile := snapshot.ToolMetadata[domain.ToolMetadataProfile]
+	image := snapshot.ToolMetadata[domain.ToolMetadataContainerImage]
+	if snapshot.RunnerType == domain.RunnerTypeContainer && !digestPinnedImageReference(image) {
+		return nil, fmt.Errorf("snapshot container image identity is not digest pinned")
+	}
+	if profile != "" {
+		if !domain.ValidReferenceToken(profile) {
+			return nil, fmt.Errorf("invalid profile metadata")
+		}
+		if profiled, ok := resolver.(ports.ProfileRunnerResolver); ok {
+			runner, err := profiled.RunnerForProfile(profile, snapshot.RunnerType)
+			if err != nil {
+				return nil, err
+			}
+			if image == "" {
+				return validateSnapshotRunnerContract(runner, snapshot)
+			}
+			if imageRunner, ok := runner.(interface{ Image() string }); ok && imageRunner.Image() == image {
+				return validateSnapshotRunnerContract(runner, snapshot)
+			}
+		}
+	}
+	if image != "" {
+		if byImage, ok := resolver.(ports.ImageRunnerResolver); ok {
+			runner, err := byImage.RunnerForImage(image, snapshot.RunnerType)
+			if err != nil {
+				return nil, err
+			}
+			return validateSnapshotRunnerContract(runner, snapshot)
+		}
+		return nil, fmt.Errorf("snapshot image identity is unavailable")
+	}
+	runner, err := resolver.RunnerFor(snapshot.RunnerType)
+	if err != nil {
+		return nil, err
+	}
+	return validateSnapshotRunnerContract(runner, snapshot)
+}
+
+func validateSnapshotRunnerContract(runner ports.Runner, snapshot domain.ExecutionSnapshot) (ports.Runner, error) {
+	network, hasNetwork := snapshot.ToolMetadata[domain.ToolMetadataNetworkMode]
+	userNS, hasUserNS := snapshot.ToolMetadata[domain.ToolMetadataUserNSMode]
+	image := snapshot.ToolMetadata[domain.ToolMetadataContainerImage]
+	containerRunner, isContainer := runner.(ports.ContainerRuntimeContract)
+	if snapshot.RunnerType == domain.RunnerTypeContainer && !digestPinnedImageReference(image) {
+		return nil, fmt.Errorf("snapshot container image identity is not digest pinned")
+	}
+	if !hasNetwork && !hasUserNS {
+		// Legacy snapshots predate the explicit helper contract. They remain
+		// retryable only when the selected runner cannot expose container facts.
+		return runner, nil
+	}
+	if !isContainer || network == "" || userNS == "" {
+		return nil, fmt.Errorf("snapshot container contract is unavailable")
+	}
+	if network != containerRunner.NetworkMode() || userNS != containerRunner.UserNSMode() {
+		return nil, fmt.Errorf("snapshot container contract does not match the configured runner")
+	}
+	if image != containerRunner.Image() {
+		return nil, fmt.Errorf("snapshot container image does not match the configured runner")
+	}
+	for key, actual := range map[string]int{
+		domain.ToolMetadataAgentAPIPort:     containerRunner.AgentAPIPort(),
+		domain.ToolMetadataAgentAPIHostPort: containerRunner.AgentAPIHostPort(),
+	} {
+		want, err := strconv.Atoi(snapshot.ToolMetadata[key])
+		if err != nil || want != actual {
+			return nil, fmt.Errorf("snapshot container contract port does not match the configured runner")
+		}
+	}
+	if network == "host" && containerRunner.AgentAPIHostPort() != containerRunner.AgentAPIPort() {
+		return nil, fmt.Errorf("snapshot container host-network ports do not match")
+	}
+	return runner, nil
+}
+
+func digestPinnedImageReference(image string) bool {
+	if image == "" || len(image) > 512 || strings.HasPrefix(image, "/") || strings.HasPrefix(image, ".") || strings.Contains(image, "..") || strings.Contains(image, ":latest") {
+		return false
+	}
+	const marker = "@sha256:"
+	index := strings.LastIndex(image, marker)
+	if index <= 0 || strings.Count(image, "@") != 1 || len(image)-index-len(marker) != 64 {
+		return false
+	}
+	for _, char := range image[index+len(marker):] {
+		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
+			return false
+		}
+	}
+	for _, char := range image[:index] {
+		switch {
+		case char >= 'a' && char <= 'z', char >= 'A' && char <= 'Z', char >= '0' && char <= '9':
+		case char == '.' || char == ':' || char == '/' || char == '_' || char == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (uc *StartSession) launch(ctx context.Context, runner ports.Runner, session domain.Session, snapshot domain.ExecutionSnapshot, actor string, bindings []SecretBinding) (result StartSessionResult, err error) {
@@ -278,6 +556,10 @@ func (uc *StartSession) launch(ctx context.Context, runner ports.Runner, session
 			return StartSessionResult{}, fmt.Errorf("start session: provision worktree")
 		}
 		worktreePath = provisioned
+	}
+	if !validEffectiveWorktreePath(worktreePath) {
+		_ = uc.fail(ctx, session.ID, actor, "effective worktree path validation failed")
+		return StartSessionResult{}, fmt.Errorf("start session: effective worktree path is unsafe")
 	}
 	async := false
 	defer func() {
@@ -321,6 +603,10 @@ func (uc *StartSession) launch(ctx context.Context, runner ports.Runner, session
 		return uc.logs.Append(ctx, session.ID, stream, clean)
 	}
 	onStarted := func(runtime domain.SessionRuntime) error {
+		// The application owns the effective worktree identity. Runner adapters
+		// may return process metadata, but a stale/missing path must not change
+		// the directory selected by the validated snapshot.
+		runtime.WorktreePath = worktreePath
 		return uc.running(ctx, session.ID, runtime, actor)
 	}
 	if runner.Type() == domain.RunnerTypeTmux {
@@ -365,6 +651,10 @@ func (uc *StartSession) launch(ctx context.Context, runner ports.Runner, session
 	}
 	current, _ = uc.store.GetSession(ctx, session.ID)
 	return StartSessionResult{current, snapshot}, nil
+}
+
+func validEffectiveWorktreePath(path string) bool {
+	return path != "" && !strings.ContainsRune(path, '\x00') && filepath.IsAbs(path) && filepath.Clean(path) == path
 }
 
 // launchTmux returns after tmux has created an attachable session and the
@@ -469,8 +759,9 @@ func (uc *StartSession) createWaitingApproval(ctx context.Context, in StartSessi
 		if err != nil {
 			return err
 		}
-		if len(resources) != 1 || resources[0].Type != domain.ResourceTypeGitRepo || !filepath.IsAbs(resources[0].URI) {
-			return fmt.Errorf("start session: policy requires one canonical local git resource")
+		resource, err := selectExecutionResource(resources, in.ResourceRef, domain.ExecutionMode(in.ExecutionMode))
+		if err != nil {
+			return err
 		}
 		for _, binding := range in.Secrets {
 			if binding.Ref.ID == "" || binding.Ref.Scope != "project:"+string(task.ProjectID) {
@@ -482,7 +773,11 @@ func (uc *StartSession) createWaitingApproval(ctx context.Context, in StartSessi
 			refs, names = append(refs, binding.Ref), append(names, binding.Name)
 		}
 		session := domain.Session{ID: domain.ID("sess_" + string(sid)), TaskID: task.ID, ProjectID: task.ProjectID, RunnerType: runnerType, Status: domain.SessionStatusWaitingApproval, CreatedBy: in.Actor, CreatedAt: now, UpdatedAt: now, Version: 1}
-		snapshot := domain.ExecutionSnapshot{ID: domain.ID("snap_" + string(snapID)), SessionID: session.ID, RunnerType: runnerType, ResourceRef: resources[0].URI, SecretRefs: refs, Command: append([]string(nil), in.Argv...), Environment: names, ArtifactPaths: append([]string(nil), in.Artifacts...), BaseRef: in.BaseRef, Branch: in.Branch, Policy: policyLocalSingleUserApproval, CreatedAt: now}
+		executionMode, err := domain.NormalizeExecutionMode(domain.ExecutionMode(in.ExecutionMode))
+		if err != nil {
+			return err
+		}
+		snapshot := buildSnapshot(domain.ID("snap_"+string(snapID)), session.ID, runnerType, resource.URI, refs, names, in, policyLocalSingleUserApproval, executionMode, now)
 		approval := domain.Approval{ID: domain.ID("approval_" + string(approvalID)), TaskID: &task.ID, SessionID: &session.ID, Status: domain.ApprovalStatusPending, CreatedAt: now}
 		if err := tx.CreateSession(ctx, session); err != nil {
 			return err
@@ -493,7 +788,7 @@ func (uc *StartSession) createWaitingApproval(ctx context.Context, in StartSessi
 		if err := tx.CreateApproval(ctx, approval); err != nil {
 			return err
 		}
-		if _, err := tx.AppendAudit(ctx, domain.AuditEvent{ID: domain.ID("audit_" + string(auditID)), ProjectID: task.ProjectID, TaskID: &task.ID, SessionID: &session.ID, Actor: in.Actor, Action: "session.approval_required", Detail: "local single-user approval required before runner launch", CreatedAt: now}); err != nil {
+		if _, err := tx.AppendAudit(ctx, domain.AuditEvent{ID: domain.ID("audit_" + string(auditID)), ProjectID: task.ProjectID, TaskID: &task.ID, SessionID: &session.ID, Actor: in.Actor, Action: "session.approval_required", Detail: launchMetadataDetail("local single-user approval required before runner launch", in), CreatedAt: now}); err != nil {
 			return err
 		}
 		result = StartSessionResult{Session: session, Snapshot: snapshot}
@@ -538,10 +833,13 @@ func (uc *StartSession) collectArtifacts(ctx context.Context, session domain.Ses
 // durable without returning a secret value to the application layer.
 func (uc *StartSession) validateStartMaterial(ctx context.Context, in StartSessionInput) error {
 	refs := make([]domain.SecretRef, 0, len(in.Secrets))
-	fields := []string{string(in.TaskID), in.Actor, in.BaseRef, in.Branch}
+	fields := []string{string(in.TaskID), in.Actor, in.BaseRef, in.Branch, in.Profile, in.ResourceRef}
 	fields = append(fields, in.Argv...)
 	fields = append(fields, in.Environment...)
 	fields = append(fields, in.Artifacts...)
+	for key, value := range in.ToolMetadata {
+		fields = append(fields, key, value)
+	}
 	for _, binding := range in.Secrets {
 		refs = append(refs, binding.Ref)
 		fields = append(fields, binding.Name, binding.Ref.ID, binding.Ref.Scope)
@@ -557,6 +855,9 @@ func (uc *StartSession) validateSnapshotMaterial(ctx context.Context, snapshot d
 	fields = append(fields, snapshot.Command...)
 	fields = append(fields, snapshot.Environment...)
 	fields = append(fields, snapshot.ArtifactPaths...)
+	for key, value := range snapshot.ToolMetadata {
+		fields = append(fields, key, value)
+	}
 	for _, ref := range snapshot.SecretRefs {
 		fields = append(fields, ref.ID, ref.Scope)
 	}
@@ -632,7 +933,7 @@ func validateEnvNames(env []string, secrets []SecretBinding) error {
 func validateArtifactPaths(paths []string) error {
 	seen := make(map[string]struct{}, len(paths))
 	for _, path := range paths {
-		if strings.TrimSpace(path) == "" || filepath.IsAbs(path) {
+		if strings.TrimSpace(path) == "" || strings.ContainsRune(path, '\x00') || filepath.IsAbs(path) {
 			return fmt.Errorf("start session: artifact path must be a non-empty relative path")
 		}
 		clean := filepath.Clean(path)
@@ -759,6 +1060,9 @@ func (uc *ReconcileSessions) Execute(ctx context.Context) error {
 				return nil
 			}
 			sessionRunner, rErr := uc.runners.RunnerFor(cur.RunnerType)
+			if snap, snapErr := tx.GetSnapshot(ctx, cur.ID); snapErr == nil {
+				sessionRunner, rErr = runnerForSnapshot(uc.runners, snap)
+			}
 			if rErr != nil {
 				// The session names a runner this node no longer provides;
 				// fail it closed with an auditable reason below via live=false.

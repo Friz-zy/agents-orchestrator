@@ -36,13 +36,14 @@ func ComposeAgentAPIArgv(binaryPath, agentType string, port int, agentArgv []str
 			return nil, fmt.Errorf("agentapi: agent argv contains NUL")
 		}
 	}
-	argv := make([]string, 0, len(agentArgv)+8)
+	argv := make([]string, 0, len(agentArgv)+9)
 	argv = append(argv,
 		binaryPath,
 		"server",
 		"--port", fmt.Sprintf("%d", port),
 		"--type", agentType,
 	)
+	argv = append(argv, "--")
 	argv = append(argv, agentArgv...)
 	return argv, nil
 }

@@ -183,6 +183,20 @@ func (uc *CancelSession) Execute(ctx context.Context, in CancelSessionInput) (do
 		}
 		return domain.Session{}, err
 	}
+	profile := ""
+	var snapshot domain.ExecutionSnapshot
+	hasSnapshot := false
+	mode := domain.ExecutionModeIsolated
+	if loaded, snapshotErr := uc.store.GetSnapshot(ctx, in.SessionID); snapshotErr == nil {
+		snapshot = loaded
+		hasSnapshot = true
+		if domain.ValidReferenceToken(snapshot.ToolMetadata[domain.ToolMetadataProfile]) {
+			profile = snapshot.ToolMetadata[domain.ToolMetadataProfile]
+		}
+		if normalized, normalizeErr := domain.NormalizeExecutionMode(snapshot.ExecutionMode); normalizeErr == nil {
+			mode = normalized
+		}
+	}
 	var updated domain.Session
 	err = uc.store.Atomic(ctx, func(tx ports.Tx) error {
 		session, err := tx.GetSession(ctx, in.SessionID)
@@ -202,6 +216,10 @@ func (uc *CancelSession) Execute(ctx context.Context, in CancelSessionInput) (do
 		session.Status = domain.SessionStatusCanceled
 		session.Version++
 		session.UpdatedAt = now
+		detail := auditDetail("session canceled from %s runner=%s mode=%s", from, before.RunnerType, mode)
+		if profile != "" {
+			detail += " profile=" + profile
+		}
 		if _, err := tx.AppendAudit(ctx, domain.AuditEvent{
 			ID:        auditID,
 			ProjectID: session.ProjectID,
@@ -209,7 +227,7 @@ func (uc *CancelSession) Execute(ctx context.Context, in CancelSessionInput) (do
 			SessionID: &session.ID,
 			Actor:     in.Actor,
 			Action:    "session.canceled",
-			Detail:    auditDetail("session canceled from %s", from),
+			Detail:    detail,
 			CreatedAt: now,
 		}); err != nil {
 			return err
@@ -221,9 +239,16 @@ func (uc *CancelSession) Execute(ctx context.Context, in CancelSessionInput) (do
 		return domain.Session{}, err
 	}
 	if before.Runtime != nil && uc.runners != nil {
-		sessionRunner, rErr := uc.runners.RunnerFor(before.RunnerType)
+		var sessionRunner ports.Runner
+		var rErr error
+		if hasSnapshot {
+			sessionRunner, rErr = runnerForSnapshot(uc.runners, snapshot)
+		}
+		if sessionRunner == nil && rErr == nil {
+			sessionRunner, rErr = uc.runners.RunnerFor(before.RunnerType)
+		}
 		if rErr != nil {
-			return updated, fmt.Errorf("cancel session: process group signal unavailable: %w", rErr)
+			return updated, fmt.Errorf("cancel session: process group signal unavailable")
 		}
 		if err := sessionRunner.Cancel(ctx, *before.Runtime); err != nil {
 			return updated, fmt.Errorf("cancel session: process group signal: %w", err)
