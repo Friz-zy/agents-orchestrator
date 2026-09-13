@@ -16,13 +16,27 @@ func ValidAgentType(agentType string) bool { return AgentTypes[agentType] }
 // Tool metadata keys used when recording auxiliary tool facts on execution
 // snapshots. Values are non-secret facts (version, agent type, loopback port).
 const (
-	ToolMetadataTool     = "tool"
-	ToolMetadataVersion  = "tool_version"
-	ToolMetadataAgent    = "agent_type"
-	ToolMetadataPort     = "port"
-	ToolMetadataProvider = "provider"
-	ToolMetadataModel    = "model"
+	ToolMetadataTool             = "tool"
+	ToolMetadataVersion          = "tool_version"
+	ToolMetadataAgent            = "agent_type"
+	ToolMetadataPort             = "port"
+	ToolMetadataProvider         = "provider"
+	ToolMetadataModel            = "model"
+	ToolMetadataProfile          = "profile"
+	ToolMetadataContainerProfile = "container_profile"
+	ToolMetadataContainerImage   = "container_image"
+	ToolMetadataProtocol         = "protocol"
+	ToolMetadataSetupHook        = "setup_hook"
+	ToolMetadataNetworkMode      = "network_mode"
+	ToolMetadataUserNSMode       = "userns_mode"
+	ToolMetadataAgentAPIPort     = "agentapi_port"
+	ToolMetadataAgentAPIHostPort = "agentapi_host_port"
 )
+
+// WorktreeSetupHook is the approved default setup contract for projectless
+// launches. It is metadata only; provisioning remains owned by the worktree
+// port and never executes repository-controlled hook code.
+const WorktreeSetupHook = "worktree-first"
 
 // ValidReferenceToken reports whether s is an acceptable provider/model-style
 // reference: letters, digits and the separators . _ - / only, at most 128

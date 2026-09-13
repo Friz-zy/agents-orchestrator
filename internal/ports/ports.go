@@ -62,6 +62,13 @@ type PathCanonicalizer interface {
 	CanonicalLocalURI(raw string) (string, error)
 }
 
+// ExistingPathCanonicalizer is an optional extension used by launch discovery
+// when a real directory must be resolved physically. Implementations that do
+// not provide it retain the legacy lexical CanonicalLocalURI behavior.
+type ExistingPathCanonicalizer interface {
+	CanonicalExistingLocalURI(raw string) (string, error)
+}
+
 // Sentinel store errors. The application layer checks for these to produce
 // explicit outcomes (e.g. a version conflict surfaced to the user).
 var (
@@ -71,6 +78,10 @@ var (
 	// version does not match the expected (fromVersion) value — proof that no
 	// update was lost (ADR-009, plan 005 §5 Phase 1 exit criterion).
 	ErrVersionConflict = errors.New("ports: version conflict")
+	// ErrNotGitRepository distinguishes an ordinary non-Git workspace from an
+	// inspector failure. Callers may explicitly opt into the managed local-dir
+	// path only for this outcome.
+	ErrNotGitRepository = errors.New("ports: not a git repository")
 )
 
 // Reader is the read surface, available both non-transactionally on Store and
@@ -209,6 +220,31 @@ type RunnerResolver interface {
 	RunnerFor(t domain.RunnerType) (Runner, error)
 	// Default is the node-wide runner used when a launch does not name one.
 	Default() Runner
+}
+
+// ContainerRuntimeContract exposes the effective, validated helper-runtime
+// settings recorded with a container snapshot. It deliberately contains facts
+// only; command construction remains private to the container adapter.
+type ContainerRuntimeContract interface {
+	Image() string
+	NetworkMode() string
+	UserNSMode() string
+	AgentAPIPort() int
+	AgentAPIHostPort() int
+}
+
+// ProfileRunnerResolver is an optional resolver extension for immutable
+// per-profile runner settings such as container images. Existing resolvers
+// remain valid and continue using RunnerFor.
+type ProfileRunnerResolver interface {
+	RunnerForProfile(profile string, runnerType domain.RunnerType) (Runner, error)
+}
+
+// ImageRunnerResolver is an optional immutable-snapshot extension. A retry may
+// ask for the exact image recorded at the original launch; implementations
+// must fail closed when that image is no longer materialized.
+type ImageRunnerResolver interface {
+	RunnerForImage(image string, runnerType domain.RunnerType) (Runner, error)
 }
 
 // TerminalAttacher is deliberately separate from Runner: only local tmux
