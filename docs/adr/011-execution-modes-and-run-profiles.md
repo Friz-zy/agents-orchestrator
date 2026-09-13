@@ -35,11 +35,18 @@
    this per launch, the audit records the mode, and no secret material is
    written to the tree (secrets remain env-injected only). Artifact collection
    still resolves against the same root with O_NOFOLLOW containment.
-5. **Run profiles (config v1, additive)** are deferred to the `agents run`
-   phase together with discovery/dynamic projects; this ADR fixes their shape
-   early: named profiles with runner type, argv template, interactive
-   capability, timeout, approval policy override and allowed SecretRefs,
-   resolved deterministically, validated strictly before secret resolution.
+5. **Run profiles (config v1, additive)** are named profiles with runner type,
+   argv template, interactive capability, container image/profile selection,
+   provider/model metadata and execution mode. They are resolved
+   deterministically and validated strictly before secret resolution.
+
+6. **Projectless/worktree-first resolution.** `agents run` defaults Git-backed
+    launches to `isolated_worktree` and records the approved `worktree-first`
+    setup contract. A projectless non-Git cwd is registered as `local_dir` only
+    after the caller or selected profile explicitly chooses
+    `current_worktree`; an omitted mode and an explicit `--isolated` are both
+    rejected rather than treating the directory as a Git repository. The
+    physical cwd is canonicalized independently of `PWD`.
 
 ## Consequences
 

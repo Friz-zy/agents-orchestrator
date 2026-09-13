@@ -19,9 +19,10 @@ manage cancel/retry/approval gates, and get a full durable audit trail.
   redacted previews.
 - **`agents vault put/list/rotate`** — audited project-scoped secret management
   (stdin-only values; never echoed, logged, or stored in plaintext).
-- **`agents run`** — fast-run entry point: resolves the current directory to a
-  project (dynamic projects included), auto-creates the task, and launches a
-  session through configured profiles.
+- **`agents run`** — fast-run entry point: resolves the physical canonical
+  current directory to a project (dynamic Git or managed non-Git projects
+  included), auto-creates the task, and launches a session through configured
+  profiles.
 - **`agents audit read`** — append-only, hash-chained audit ledger.
 - **`agents serve`** — HTTP REST API (loopback) with SSE log streaming.
 
@@ -107,11 +108,41 @@ version: 1
 node:
   operator: local          # single-user; multi-user OIDC/RBAC is deferred
 runner:
-  type: shell              # shell | tmux
-  timeout: 1h              # Go duration string per session attempt
+  type: container           # shell | tmux | container
+  timeout: 1h               # Go duration string per session attempt
+  container:
+    binary: docker
+    image: ghcr.io/friz-zy/agents-orchestrator-sandbox-min@sha256:1c8f178497d7b2912f2dc1dfb2b7cdfc030a366532b85a0377bcac56510b053b
+    profiles:
+      min:
+        image: ghcr.io/friz-zy/agents-orchestrator-sandbox-min@sha256:1c8f178497d7b2912f2dc1dfb2b7cdfc030a366532b85a0377bcac56510b053b
+      max:
+        image: ghcr.io/friz-zy/agents-orchestrator-sandbox-all@sha256:b9ec971a2a9e3d3a9b395f86ec8ce5ee5a2d1fac1341f5354cd214a0d85e5903
+run:
+  default_profile: opencode-min
+  profiles:
+    opencode-min:
+      runner: container
+      command: ["opencode", "run"]
+      mode: isolated_worktree
+      container_profile: min
+      provider: opencode       # metadata only; no credential is stored
+      model: free               # OpenCode resolves the current free catalog
+    opencode-max:
+      runner: container
+      command: ["opencode", "run"]
+      mode: isolated_worktree
+      container_profile: max
+      provider: opencode
+      model: free
 policy:
   approval_required: false # set true to require approval before every spawn
 ```
+
+`agents init` emits these defaults, so a fresh configuration has a selected
+Docker/OpenCode profile. Container image references must include an approved
+immutable digest; mutable tags are rejected before launch. OpenCode free-mode
+metadata does not create or contain an API credential.
 
 Run `agents schema-gen` to print the generated JSON Schema. Run `make schema`
 to regenerate the checked-in artifact.

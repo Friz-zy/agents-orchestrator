@@ -49,26 +49,32 @@ KiloCode (форк Roo/Cline) ценен не кодом (VS Code/TS — вне 
 
 ## 3. VS Code extension — план минимальной реализации
 
-Отдельный репозиторий/каталог `extension/` c TypeScript (это ВНЕ ограничения
-npm — ограничение действует только внутри Go-репозитория/сетапа; если его
-нужно распространить и на extension — реализация переносится на LSP-style
-или откладывается). Минимальные экраны по тому же маппингу:
+Нормативный отдельный план: `docs/VS_CODE_EXTENSION_PLAN.md`. Extension живёт в
+отдельном репозитории `agents-orchestrator-vscode`; `package.json`, lockfile,
+CI и VSIX не добавляются в этот Go-репозиторий и его CI. Минимальные экраны по
+тому же маппингу:
 
 1. Tree view: Projects → Tasks → Sessions (иконки статусов), команды:
    Cancel session, Approve gate.
-2. Session log channel: SSE `logs/stream` → OutputChannel.
-3. «Run here»: fast-run discovery по workspace folder + agentsk_ ключ из
-   SecretStorage → POST /api/v1/run (после HTTP-parity run endpoint).
+2. Session log channel: canonical resumable SSE → OutputChannel после фиксации
+   cursor/resume-контракта; до этого допустим bounded JSON polling.
+3. «Run here»: server-side fast-run discovery по workspace folder через
+   отдельный versioned endpoint (после auth/API gate); не использовать
+   `agentsk_` provider key как control-plane credential.
 4. Status bar: pending approvals count + provider breaker state.
 
-Оценка MVP: tree+logs+cancel ≈ 2–3 дня; chat-панель поверх /v1/completions
-≈ ещё 2–3 дня. Блокеры отсутствуют: всё поверх готового HTTP.
+Предыдущая оценка была предварительной и больше не считается планом запуска.
+Реализацию блокируют control-plane AuthN/AuthZ, compatibility handshake,
+актуальный OpenAPI и resumable-log contract. Chat-панель остаётся отдельной
+фазой после native MVP.
 
 ## 4. Что нужно ДО старта любой реализации
 
 1. Vendore htmx (один файл, pin версии, checksum) — единственный внешний
    артефакт веба.
 2. `GET /api/v1/projects` уже есть; добавить HTML-варианты по мере экранов.
-3. Решить авторизацию веб-консоли: loopback-only без пароля (как serve)
-   ИЛИ agentsk_ admin-ключ (RBAC уже готов). Рекомендация: admin-ключ,
-   т.к. RBAC enforcement уже в httpapi.
+3. Для web console и extension отдельно утвердить control-plane AuthN/AuthZ:
+   loopback-only OS trust либо отдельный scoped control credential. Текущие
+   `agentsk_` ключи и RBAC относятся к provider gateway, а не доказывают
+   авторизацию project/task/session routes; actor должен выводиться сервером из
+   authenticated request. См. Gate A в `docs/VS_CODE_EXTENSION_PLAN.md`.

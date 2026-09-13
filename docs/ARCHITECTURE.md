@@ -39,7 +39,7 @@ domain validation.
 
 | Entity | Description |
 |---|---|
-| **Project** | Namespace and resource/policy owner. Has one canonical git resource. |
+| **Project** | Namespace and resource/policy owner. Has a canonical executable local resource (`git_repo` or managed `local_dir`). |
 | **Task** | Durable user work item. Transitions through a state machine. |
 | **Session** | One execution attempt for a task. Has an immutable snapshot. |
 | **Approval** | Binding gate for a task or session. Blocks spawn until decided. |
@@ -107,9 +107,21 @@ predecessor; no logs, results, or audit records are overwritten.
 - No host `$HOME`, credential directory, Docker socket, SSH agent, or Git
   credential helper mount.
 - No relative worktree repository path or unrestricted artifact path.
+- Projectless Git launches resolve to an isolated owned worktree; projectless
+  non-Git launches use a validated `local_dir` in explicit current-directory
+  mode and never masquerade as Git.
 - No plaintext secret in config, command line, process title, event, audit
   record, result file, log, diagnostic, or API response.
 - No dynamic plugins, downloaded runners, or arbitrary policy code.
+- The default container runner is worktree-first: isolated Git sessions use a
+  standalone clone with self-contained linked-worktree-style metadata so the
+  helper does not need the source repository's common `.git` metadata. Its typed mounts are `/workspace` (read-write),
+  `/sandbox/config` (read-only), and the fixed `podman-storage` volume.
+- Bridge networking and loopback-only AgentAPI publication are the default;
+  host networking is an explicit fallback and the effective network/userns
+  contract is persisted and checked on retry. Resource limits, read-only root,
+  dropped capabilities, and no-new-privileges make this a bounded helper
+  runtime, not a VM-grade jail or multi-tenant boundary.
 
 ### Secret Protocol
 

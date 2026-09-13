@@ -19,7 +19,7 @@ Agents Orchestrator makes execution a first-class part of task management: every
 | Make tasks executable | A task can start a session through a configured runner and show status/logs/artifacts. | Done |
 | Preserve operator control | Users can approve, cancel, retry and inspect runs from task context. | Done |
 | Improve safety | Secrets are injected by reference, logs are redacted, risky actions require approval. | Done |
-| Support multiple execution backends | Architecture supports shell, tmux, and future Docker/K8s/Scion through adapters. | Shell + tmux done; Docker/K8s/Scion deferred |
+| Support multiple execution backends | Architecture supports shell, tmux, and Docker helper execution through adapters. | Shell + tmux + Docker/Podman helper done; K8s/Scion deferred |
 | HTTP API parity | CLI and HTTP exercise identical application use cases. | Done |
 
 ## Non-Goals
@@ -37,7 +37,7 @@ Agents Orchestrator makes execution a first-class part of task management: every
 
 | Entity | Description |
 |---|---|
-| **Project** | Namespace and resource/policy owner. Has one canonical git resource. |
+| **Project** | Namespace and resource/policy owner. Has a canonical executable local resource (`git_repo` or managed `local_dir`). |
 | **Resource** | Attached resource: `git_repo` (executable), `local_dir`, `mcp_server`, `data_source`. |
 | **Task** | Durable work item with title, description, status, and optimistic version. |
 | **Session** | One execution attempt for a task. Has an immutable snapshot. |
@@ -76,7 +76,7 @@ Agents Orchestrator makes execution a first-class part of task management: every
 | P1-2 | Terminal WebSocket | Live terminal attach via WebSocket with single-use session-bound tokens. |
 | P1-3 | External secret backends | HashiCorp Vault, AWS Secrets Manager, Kubernetes secrets through `ports.SecretVault`. |
 | P1-4 | Schedules | Scheduled session execution with same audit/retry/approval semantics. |
-| P1-5 | Docker runner | Container execution with read-only mounts, non-root, dropped capabilities, resource limits. |
+| P1-5 | Docker runner | Container execution with read-only rootfs, non-root helper images, dropped capabilities, bridge network and bounded resources. Done as an auxiliary single-node runtime; it is not a VM-grade or multi-tenant jail. |
 
 ## P2 Requirements: Enterprise And Advanced Runtime
 

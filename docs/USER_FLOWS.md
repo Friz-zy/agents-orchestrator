@@ -199,7 +199,7 @@
 
 **Status: Implemented.**
 
-## Flow 12: Быстрый запуск из текущего каталога (Planned)
+## Flow 12: Быстрый запуск из текущего каталога
 
 Цель сценария — дать быстрый CLI entry point, похожий на современные coding
 agent CLIs, без потери существующих security и audit guarantees.
@@ -207,13 +207,10 @@ agent CLIs, без потери существующих security и audit guara
 ### Запуск
 
 ```bash
-# Interactive — режим по умолчанию
+# Git PWD: isolated worktree by default
 agents run "исправь падающий тест"
 
-# Явный non-interactive запуск
-agents run --non-interactive "запусти проверку"
-
-# В изолированном git worktree вместо текущего каталога
+# Явно выбрать изолированный Git worktree
 agents run --isolated "реализуй endpoint"
 
 # Использовать уже существующую задачу
@@ -221,27 +218,27 @@ agents run --task task_xxx "продолжи работу"
 ```
 
 1. User запускает `agents run <request>` из текущего каталога.
-2. System canonicalizes current directory and определяет git repository root,
-   если он существует.
+2. System получает physical canonical cwd, не доверяя spoofed `PWD`, и
+   определяет git repository root, если он существует.
 3. System ищет project resource, содержащий текущий путь:
    - один match — использует его;
    - несколько matches — выбирает самый специфичный resource (наиболее длинный
      canonical path); при равенстве выбирает первый в стабильном порядке ID;
-   - нет matches — создаёт dynamic project и resource:
-     - canonical local path остаётся execution source of truth;
-     - git `origin`, если доступен, сохраняется только как display/integration
-       metadata, не заменяет локальный путь;
-     - вне git repository создаётся `local_dir` resource.
+    - нет matches — создаёт dynamic project и resource:
+      - canonical local path остаётся execution source of truth;
+      - git `origin`, если доступен, сохраняется только как display/integration
+        metadata, не заменяет локальный путь;
+      - вне git repository создаётся честный `local_dir` resource.
 4. Если `--task` не указан, System создаёт task из `<request>` и переводит его
    в состояние, необходимое для запуска.
 5. System выбирает configured execution profile: CLI, provider, model, runner,
    timeout, approval policy и допустимые SecretRef bindings.
-6. **Interactive mode используется по умолчанию.** System выбирает
-   PTY/tmux-compatible profile и возвращает session ID до завершения session.
-   `--non-interactive` явно выбирает non-interactive profile/runner.
-7. По умолчанию execution продолжает работу в текущем worktree. `--isolated`
-   создаёт owned isolated git worktree; для non-git directory этот флаг
-   отклоняется.
+6. System uses the selected profile's runner/capabilities and returns the
+   durable session identity; interactive tmux profiles remain attachable.
+7. Для Git execution по умолчанию создаётся owned isolated worktree через
+   approved `worktree-first` setup contract. Для non-Git directory execution
+   явно фиксируется как validated `current_worktree`; `--isolated` отклоняется
+   без masquerading as Git.
 8. Все созданные project/task/session/profile decisions фиксируются в audit.
 
 ### Acceptance criteria
@@ -252,12 +249,13 @@ agents run --task task_xxx "продолжи работу"
   path и не влияет на containment checks.
 - `agents run` не передаёт plaintext secrets в dynamic project, task, snapshot,
   audit или history.
-- Interactive default не обходит approval gate: protected session остаётся
+- Default profile не обходит approval gate: protected session остаётся
   `waiting_approval` до решения.
-- `--non-interactive` является единственным способом отключить interactive
-  default для fast-run flow.
 - Current-worktree mode и isolated-worktree mode записываются в immutable
   session snapshot/audit.
+
+**Status: Implemented.** HTTP-клиенты используют `POST /api/v1/run` и передают
+daemon-visible `working_dir`; транспорт не подменяет cwd клиента.
 
 ## Flow 13: Продолжение последней session с import history (Planned)
 

@@ -25,13 +25,18 @@ ADR-009 (reconcile/cancel semantics).
    with an auditable reason rather than misclassifying liveness.
 3. **Profile contract.** `profiles[].runner` becomes optional: empty inherits
    the node default at composition time. Explicit values are validated at
-   config load (shell|tmux); inherited combinations (e.g. interactive over an
+    config load (shell|tmux|container); inherited combinations (e.g. interactive over an
    inherited tmux default) are checked where the default is known — in the CLI.
    Agent profiles still require the resolved runner to be shell.
-4. **Interactive default (ROADMAP step 7).** With no `--profile` and no
-   `run.default_profile`, exactly one interactive-capable profile (resolved
-   tmux + interactive) is auto-selected; zero or several candidates fail with
-   the candidate list instead of guessing.
+ 4. **Interactive default (ROADMAP step 7).** With no `--profile` and no
+    `run.default_profile`, exactly one interactive-capable profile (resolved
+    tmux + interactive) is auto-selected; zero or several candidates fail with
+    the candidate list instead of guessing.
+ 5. **Container profile identity.** A container run profile may select a named
+    image from `runner.container.profiles` (or a validated direct override).
+    Bootstrap materializes that runner before launch, and the profile identity
+    is retained in the immutable snapshot so retries and reconciliation cannot
+    silently fall back to another image.
 
 ## Consequences
 

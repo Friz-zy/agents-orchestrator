@@ -3,6 +3,266 @@
 Planned but unimplemented features. These are explicit deferrals from plan 005
 §8 and Phase 5+, not broken or missing functionality.
 
+## Workspace Control Plane Initiative (Coder-like self-hosted control plane)
+
+**Priority:** High; phased, security-gated initiative. **Status:** Planned; no
+implementation status is implied below.
+
+### Baseline and boundary
+
+- **Current baseline:** a local, single-node server with durable tasks/sessions,
+  SQLite state, approvals, redacted logs, audit, worktrees, shell/tmux runners,
+  and a partial container runner. The container runner is not multi-tenant-safe
+  and is not yet a hardened workspace platform.
+- Existing AI provider gateway and static MCP support are reusable building
+  blocks, not a Workspace Control Plane. Existing identity, tenancy, desired
+  state, workspace access, and reconciliation contracts remain to be defined.
+- **Boundary:** this initiative owns authenticated multi-tenant workspace
+  lifecycle, workspace access, runtime reconciliation, and operations. It does
+  not replace the task/session control plane, provider APIs, or an external
+  Kubernetes control plane.
+
+### Phased plan
+
+#### Phase 0 — Architecture and security gates
+
+- [Executor: Staff Platform Architect] Record the target context/container
+  boundary, trust model, tenancy model, failure modes, and API/data ownership.
+- [Executor: Staff Security Engineer] Define threat model, isolation invariants,
+  secret handling, audit requirements, abuse limits, and security test plan.
+- [Executor: Senior Backend Engineer] Freeze versioned contracts for identity,
+  workspace lifecycle, desired/observed state, runtime adapters, access proxy,
+  and migrations/rollback; reject unsupported fields by default.
+- **Gate:** approved architecture/security review, ADR set, schema/API contract,
+  migration and rollback plan, and evidence criteria before multi-user state or
+  runtime credentials are persisted.
+
+#### Phase 1 — Identity, OIDC, RBAC, and tenancy
+
+- [Executor: Senior Identity Engineer] Implement OIDC authentication with
+  validated issuer/audience/claims and safe session lifecycle.
+- [Executor: Senior Backend Engineer] Add tenant, user, membership, role, and
+  project/workspace authorization boundaries; enforce object-level checks on
+  every read, mutation, log, artifact, secret, and proxy operation.
+- [Executor: Senior Security Engineer] Add deny-by-default role/policy tests,
+  tenant isolation tests, rate limits, audit events, and membership-oracle
+  protections.
+- **Dependency:** Phase 0 contracts; reuse existing project-scoped audit and
+  SecretRef model. **Gate:** cross-tenant access is denied by tests and all
+  authenticated mutations are attributable to an actor.
+
+#### Phase 2 — Workspace, Template, desired/observed state, and persistence
+
+- [Executor: Senior Domain Engineer] Define Workspace and Template entities,
+  immutable template revisions, lifecycle states, ownership, quotas, and
+  workspace-to-project/task/session links.
+- [Executor: Staff Platform Architect] Specify the versioned Template contract
+  (contract only; not a current implementation): `apiVersion`, template
+  metadata, runtime/backend, immutable image reference, resource limits,
+  repository/ref, IDE and agent declarations, allowed `SecretRef`s, network
+  egress policy, persistence, and TTL. Validate references and policy before
+  persistence; permit only safe, bounded parameter substitution; allow
+  inheritance only when explicitly policy-controlled; reject privileged or
+  unknown fields by default.
+- [Executor: Senior Backend Engineer] Persist desired state separately from
+  observed state with optimistic versions, status conditions, event history,
+  and crash/restart recovery semantics.
+- [Executor: Senior Data Engineer] Add forward-only migrations, indexes,
+  retention rules, and redaction/secret-reference validation before durable
+  persistence.
+- **Dependency:** Phase 1 tenancy and Phase 0 schema gate. **Gate:** state
+  transitions are idempotent, auditable, tenant-scoped, and recoverable.
+
+#### Phase 3 — Reconciler and provisioner contract
+
+- [Executor: Staff Platform Engineer] Define idempotent reconcile semantics,
+  ownership/finalizers, retry/backoff, cancellation, drift detection, and
+  desired-to-observed condition reporting.
+- [Executor: Senior Backend Engineer] Define the provisioner contract for
+  create/update/delete/status/logs/exec-capabilities, bounded timeouts, and
+  sanitized errors; add a fake adapter and contract tests.
+- [Executor: Senior Reliability Engineer] Specify leader/single-worker
+  behavior, restart recovery, concurrency limits, and metrics/runbook signals.
+- **Dependency:** Phase 2 state model. **Gate:** repeated reconciliation cannot
+  duplicate resources or cross tenant boundaries; crash and retry tests pass.
+
+#### Phase 4 — Hardened single-backend vertical slice
+
+- **Approved backend for this slice:** Docker Engine through the existing
+  container-runner boundary. Kubernetes is not part of this phase; Podman
+  compatibility is not an acceptance claim for the slice.
+- [Executor: Senior Runtime Engineer] Harden the Docker path with non-root or
+  rootless/user-namespace execution where applicable, read-only root filesystem
+  where compatible, dropped capabilities, restricted seccomp/AppArmor or an
+  equivalent profile, CPU/memory/PID limits, ephemeral-storage and process
+  limits, controlled workspace-scoped mounts only, and network deny-by-default
+  policy.
+- [Executor: Staff Security Engineer] Make the sandbox invariants explicit:
+  privileged mode, host PID/IPC/network namespaces, host devices, host mounts,
+  Docker/Podman sockets, and equivalent container-engine authority are
+  prohibited. Workload/service-account identity must be narrowly scoped and
+  cannot grant host, engine, or cross-workspace authority; only signed,
+  digest-pinned images may pass the image policy.
+- [Executor: Senior Backend Engineer] Connect Workspace desired state to the
+  Docker provisioner and persist observed container identity/status, logs,
+  bounded artifacts, cleanup, and audit correlation.
+- [Executor: Senior Runtime Engineer] Define the approved workspace image or
+  image contract and bootstrap flow: the image must provide the workspace
+  agent, git/project tooling, code-server, and Kilo/OpenCode as declared
+  components; bootstrap must checkout the declared repository/ref and expose
+  health/readiness probes. Define image build, signing, digest, and provenance
+  policy. These are roadmap requirements, not claims that the current image,
+  bootstrap, probes, or signing pipeline are implemented now.
+- [Executor: Staff Security Engineer] Review image provenance/digest policy,
+  host-socket exposure, filesystem containment, resource exhaustion, and escape
+  tests before enabling server-mode workspaces. These controls are roadmap
+  requirements and release gates, not claims that the current runner already
+  implements them.
+- **Dependency:** Phases 0–3. **Gate:** one end-to-end tenant-scoped
+  create/reconcile/use/stop/cleanup path with isolation and restart evidence.
+
+#### Phase 5 — Authenticated workspace access proxy
+
+- **Protocol decision:** the initial protocol is authenticated HTTP(S) reverse
+  proxying to workspace services. Generic TCP, SSH, and terminal/PTY protocols
+  are not included silently; any raw terminal transport requires a separate
+  design and security gate.
+- [Executor: Senior Platform Engineer] Define the workspace service/port model:
+  immutable template revisions declare the allowed services and their target
+  ports/protocol metadata; allocation is explicit, bounded, tenant-scoped, and
+  rejects collisions rather than guessing or reusing another workspace's
+  allocation. Make code-server the first concrete HTTP(S) service/access
+  target, including readiness verification and an authenticated browser route,
+  while keeping generic services explicitly declared and allowlisted. Arbitrary
+  ports remain declaration- and allowlist-only; undeclared services, ports, and
+  protocols are unreachable.
+- [Executor: Senior Backend Engineer] Record service and port ownership as
+  workspace-scoped state, issue routes only for live owned services, and revoke
+  route credentials and mappings on stop, delete, failed finalization, and
+  ownership/authorization change. Cleanup must release allocations and remove
+  stale routes idempotently, including after restart and orphan recovery.
+- [Executor: Senior Network Engineer] Bind proxy routes to actor, tenant,
+  workspace, and service identity; enforce authorization on every request,
+  bounded headers/body/timeouts, protocol parsing and header/body size limits,
+  safe upstream lifecycle handling, and the exposure allowlist.
+- [Executor: Senior Security Engineer] Add short-lived access tokens/session
+  binding, origin/CSRF policy as applicable, redacted access audit, and denial
+  tests for stale, cross-tenant, cross-workspace, unauthorized service/port,
+  stopped, and deleted workspace routes. Tests must also prove revoked routes
+  cannot be replayed, allocations cannot collide or cross ownership
+  boundaries, and cleanup removes routes after stop/delete.
+- **Dependency:** Phase 1 identity and Phase 4 observed endpoints. **Gate:** an
+  authenticated user can reach only an authorized live workspace service over
+  the selected HTTP protocol, with revocation and cleanup verified.
+
+#### Phase 6 — Persistence, TTL, cleanup, snapshots, and operations
+
+- [Executor: Senior Backend Engineer] Add explicit TTL/idle policies, deletion
+  finalization, orphan cleanup, bounded snapshot/restore semantics, and
+  idempotent retries without data loss.
+- [Executor: Senior SRE] Add readiness/health, metrics, alerts, backups,
+  recovery/upgrade runbooks, quota enforcement, and operator workflows for
+  stuck reconciles and leaked runtimes.
+- [Executor: Senior Security Engineer] Validate retention, snapshot encryption,
+  tenant-scoped restore authorization, and no-secret/no-raw-log guarantees.
+- **Dependency:** Phases 2–5. **Gate:** restart, expiry, deletion, backup/restore,
+  and orphan-recovery exercises meet documented RTO/RPO assumptions.
+
+#### Phase 7 — AI gateway and MCP integration
+
+- [Executor: Senior AI Platform Engineer] Bind existing provider-gateway
+  credentials, model policy, usage, and audit to workspace identity and tenant;
+  never expose provider secrets to a workspace.
+- [Executor: Senior AI Platform Engineer] Implement the AI gateway virtual-key
+  lifecycle for workspace agent use: create a short-lived virtual key at agent/
+  workspace operation start; bind it to tenant, project, workspace, declared
+  agent, and allowed aliases/models; enforce per-workspace, per-user, and
+  per-project budget, rate, and concurrency limits; inject it only as a runtime
+  secret, never into the image, template, logs, status, or audit; revoke it on
+  agent stop/cancel, workspace stop/delete, authorization change, or expiration;
+  audit issuance, use, and revocation without plaintext; and reconcile usage and
+  cost to the workspace and actor. The existing provider gateway is reusable,
+  but its current client keys are not yet this workspace-scoped capability.
+- [Executor: Senior MCP Engineer] Reuse the static MCP allowlist only through
+  workspace-scoped identity, capability declarations, vault access, rate
+  limits, and audit; dynamic plugin loading remains excluded.
+- [Executor: Senior AI Platform Engineer] Add a workspace-scoped agent
+  orchestration operation equivalent to `POST /workspaces/:id/agents` for
+  declared Kilo/OpenCode agents only. Launch through the existing
+  session/task machinery or workspace agent, recording prompt metadata and mode
+  safely, correlating audit and usage, and enforcing actor/workspace policy;
+  do not reimplement agent logic. Provide status and cancellation operations.
+  Retain no secrets or raw prompts; store only bounded, redacted metadata and
+  references needed for audit/usage correlation.
+- [Executor: Senior Security Engineer] Test prompt/tool payload boundaries,
+  confused-deputy cases, egress policy, redaction, and cross-workspace access.
+- **Dependency:** Phases 1, 5, and 6 plus existing provider proxy/static MCP
+  contracts and the workspace-scoped virtual-key lifecycle. **Gate:** AI/MCP
+  calls are attributable to the workspace actor; virtual-key issuance, runtime
+  injection, limits, revocation, non-plaintext audit, and usage/cost
+  reconciliation are verified; and calls cannot widen workspace, tenant,
+  secret, or runtime authority.
+
+#### Phase 8 — Kubernetes adapter and platform operations
+
+- [Executor: Staff Kubernetes Engineer] Implement Kubernetes as a separate
+  provisioner adapter with namespace/pod/job isolation, resource policy,
+  network policy, service identity, and capability contract parity.
+- [Executor: Senior SRE] Add cluster credentials as scoped SecretRefs, rollout,
+  upgrade, capacity, failure, and multi-cluster operational runbooks.
+- [Executor: Staff Security Engineer] Complete cluster threat model and
+  admission/policy review before enabling the adapter for any tenant.
+- **Dependency:** stable Phase 3 contract and evidence from Phases 4–6. **Gate:**
+  Kubernetes is optional and cannot weaken the Docker slice's isolation rules.
+
+#### Later — VM runtimes, collaboration, and advanced IDEs
+
+- [Executor: Staff Platform Architect] Define VM/microVM runtime boundary only
+  after the adapter contract and operational evidence are stable.
+- [Executor: Senior Collaboration Engineer] Design shared workspace membership,
+  presence, handoff, and conflict semantics as a separately gated capability.
+- [Executor: Senior IDE/Frontend Engineer] Evaluate browser IDE, terminal, and
+  advanced editor integrations only after authenticated proxy and audit are
+  production-ready.
+- **Design gates:** each Later capability requires an approved scope, versioned
+  contract, threat model, abuse model, failure/recovery model, and explicit
+  compatibility boundary before implementation.
+- **Security gates:** each capability requires an independent security review,
+  authorization and tenant-isolation tests, data/secret/redaction review, and
+  adversarial testing for its trust boundaries. VM runtimes additionally require
+  runtime isolation and escape evidence; collaboration and IDEs require review
+  of shared state, session/control actions, and browser/extension boundaries.
+- **Operational gates:** each capability requires ownership, observability,
+  quotas/limits, migration and rollback notes, backup/recovery or cleanup
+  procedures, incident runbooks, and load/failure/restart test evidence.
+- **Release rule:** VM runtimes, collaboration, and advanced IDEs make no
+  production-support or production-readiness claim until their design,
+  security, and operational gates pass documented tests and receive owner and
+  security sign-off.
+
+### Dependencies, non-goals, and delivery envelope
+
+- Critical order: Phase 0 → Phase 1 → Phase 2 → Phase 3 → Phase 4 → Phase 5;
+  Phase 6 is required before broad operations, Phase 7 depends on identity and
+  access, and Phase 8 follows adapter-contract evidence.
+- Non-goals for this slice: multi-cluster Kubernetes before Phase 8, VM runtime
+  before Later, arbitrary code/plugin marketplaces, raw log archival, generic
+  workflow/DAG scheduling, full CI/CD or PM replacement, and hosted SaaS. The
+  ceiling is one self-hosted control plane with one hardened Docker backend and
+  one approved workspace image/template, code-server as the first access target,
+  one authenticated HTTP workspace-access protocol, and generic agent spawn
+  only for declared Kilo/OpenCode components. SSH, arbitrary TCP, and live
+  collaboration are outside the initial slice; the upgrade path is the
+  Kubernetes/VM/collaboration/IDE work listed above.
+- **Indicative effort:** approximately 20–36 engineer-weeks for Phases 0–6 and
+  6–12 additional engineer-weeks for Phase 7; Phase 8 and Later are separate.
+  Assumes two senior/staff engineers, existing SQLite/audit/vault foundations,
+  one Docker environment, an available OIDC provider, and no UI redesign or
+  multi-region availability requirement. This is an estimate, not a schedule.
+- **Release gates:** each phase requires contract tests, threat-model review,
+  redacted/auditable evidence, migration/rollback notes, and owner sign-off; no
+  phase may claim multi-tenancy or backend support beyond its tested scope.
+
 ## High Priority
 
 ### Fast Run CLI and Continuation History
@@ -174,6 +434,10 @@ extension MVP (docs/UI_PLAN.md, no npm toolchain per product constraint). Remain
 against async provider reports; dynamic MCP plugin loading stays out of
 scope by threat model.
 
+**Workspace Control Plane reconciliation:** the delivered provider proxy and
+static MCP capability are reused by Initiative Phase 7. They do not provide
+workspace identity, tenancy, lifecycle reconciliation, or access proxying.
+
 **Build-vs-adopt decision (2026-08-24,
 [ADR-018](docs/adr/018-proxy-build-vs-adopt.md)):** evaluated litellm (MIT),
 new-api (AGPL-3.0), one-api (MIT), portkey/gateway (MIT), glide (Apache-2.0)
@@ -328,6 +592,9 @@ extension point should this ever be revisited.
 
 The vault currently uses local AES-256-GCM file encryption. Future backends:
 
+**Workspace Control Plane reconciliation:** this is a Phase 6 operational
+dependency, not a separate workspace identity or tenancy mechanism.
+
 - HashiCorp Vault
 - AWS Secrets Manager
 - Kubernetes secrets
@@ -344,7 +611,10 @@ logic.
 execute inside docker/podman containers driven through the engine CLI — zero
 SDK dependencies. Single read-write bind mount of the session directory,
 secrets via 0600 env-file (never argv), name-keyed cancellation and
-reconciliation. The hardening items below remain as follow-ups:
+reconciliation. The hardening items below remain as follow-ups. **Workspace
+Control Plane reconciliation:** this item is absorbed as Initiative Phase 4;
+the existing runner remains partial and is not multi-tenant-safe until its
+hardening and isolation gate passes.
 
 - Read-only root filesystem mounts.
 - Non-root default user.
@@ -360,10 +630,8 @@ reconciliation. The hardening items below remain as follow-ups:
 
 ### Project Roles and OIDC/RBAC (Phase 5)
 
-- Required before multi-user server deployment.
-- Object-level authorization on projects, tasks, sessions.
-- OIDC/SSO integration for identity.
-- Rate limiting on fingerprint validation (membership-oracle mitigation).
+**Workspace Control Plane reconciliation:** absorbed into Initiative Phase 1;
+this item remains the dependency and is not a second implementation track.
 
 ### PM Integration (Phase 5)
 
@@ -375,9 +643,11 @@ reconciliation. The hardening items below remain as follow-ups:
 
 ### Kubernetes and Scion Runners (Phase 5+)
 
-- Kubernetes pod-based execution with namespace isolation.
-- Scion network-isolated execution.
-- Both through the `ports.Runner` interface.
+**Workspace Control Plane reconciliation:** Kubernetes is Initiative Phase 8;
+Scion remains deferred and is not part of the approved Phase 4 backend slice.
+- Kubernetes pod-based execution with namespace isolation, through the
+  provisioner contract.
+- Scion network-isolated execution remains a later adapter decision.
 
 ### Schedules and Cron
 
@@ -394,7 +664,15 @@ reconciliation. The hardening items below remain as follow-ups:
 
 - Terminal iframe for tmux attach.
 - Session dashboard.
-- Requires the WebSocket transport and explicit attach authorization first.
+- The legacy terminal-iframe/tmux-attach path is deferred and superseded; it is
+  not a prerequisite for the Phase 5 authenticated HTTP(S) workspace proxy.
+- If raw PTY access is later needed, it requires a separately designed,
+  authenticated transport with its own authorization, lifecycle, and security
+  gates; this does not reopen WebSocket as a current requirement.
+
+**Workspace Control Plane reconciliation:** deferred to Initiative Later;
+Phase 5 standardizes authenticated HTTP(S) workspace access, not the deferred
+terminal iframe or proprietary WebSocket support.
 
 ### SIEM Export
 

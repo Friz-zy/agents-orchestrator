@@ -54,7 +54,11 @@ Plan 005 §4.1 требует: до реализации зафиксирова�
 
 - **«Redacted» — граница.** Redaction покрывает известные значения и их безопасные encoded-варианты, зарегистрированные в per-session redactor. Это не доказывает отсутствие всех возможных производных значений; безопасность redaction подтверждается security-regression тестами на chunk boundaries, ANSI, multiline и encoded forms (plan 005 §6).
 - **Raw log retention — out of scope.** MVP не хранит raw (не-redacted) логи. Если raw retention добавляется позже, это требует явной operator-конфигурации, отдельных encryption/access controls и retention policy.
-- **Docker / Scion / Kubernetes — не входят в MVP.** Этот threat model описывает local shell/tmux runners и filesystem mounts. Container runners, их capability-dropping, resource limits и network policy — Phase 5+ и потребуют отдельного расширения threat model.
+- **Container helper runtime.** The Docker/Podman runner is now available as an
+  auxiliary single-node runtime. It applies the reviewed helper flags and
+  delegates deeper preflight to the selected sandbox image; it is not a
+  VM-grade jail or a multi-tenant boundary. Scion/Kubernetes remain deferred
+  and require separate threat-model review.
 - **Terminal attach.** Local CLI terminal attach относится к Phase 3. HTTP/WebSocket transport для terminal — только после существования explicit attach authorization; в Phase 0 не реализуется.
 - **No dynamic policy code.** Запрет «no dynamic plugins / arbitrary policy code» означает, что вся policy evaluation выполняется скомпилированным кодом внутри `application`; загружаемые во время выполнения правила/скрипты исключены в MVP.
 
