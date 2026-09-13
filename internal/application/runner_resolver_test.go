@@ -18,6 +18,13 @@ func (r stubRunner) Run(context.Context, ports.RunRequest) (ports.RunResult, err
 func (r stubRunner) Cancel(context.Context, domain.SessionRuntime) error { return nil }
 func (r stubRunner) IsRunning(domain.SessionRuntime) bool                { return false }
 
+type imageRunner struct {
+	stubRunner
+	image string
+}
+
+func (r imageRunner) Image() string { return r.image }
+
 func TestStaticRunnerResolverContract(t *testing.T) {
 	shellR := stubRunner{typ: domain.RunnerTypeShell}
 	tmuxR := stubRunner{typ: domain.RunnerTypeTmux}
@@ -50,5 +57,33 @@ func TestStaticRunnerResolverContract(t *testing.T) {
 		domain.RunnerTypeShell: nil,
 	}); err == nil {
 		t.Fatal("nil runner accepted")
+	}
+}
+
+func TestProfileRunnerResolverSelectsContainerImageProfile(t *testing.T) {
+	min := imageRunner{stubRunner: stubRunner{typ: domain.RunnerTypeContainer}, image: "sandbox-min"}
+	max := imageRunner{stubRunner: stubRunner{typ: domain.RunnerTypeContainer}, image: "sandbox-max"}
+	resolver, err := NewProfileRunnerResolver(domain.RunnerTypeShell,
+		map[domain.RunnerType]ports.Runner{
+			domain.RunnerTypeShell:     stubRunner{typ: domain.RunnerTypeShell},
+			domain.RunnerTypeContainer: min,
+		},
+		map[string]ports.Runner{"opencode-min": min, "opencode-max": max})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected, err := resolver.RunnerForProfile("opencode-max", domain.RunnerTypeContainer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if selected.(imageRunner).Image() != "sandbox-max" {
+		t.Fatalf("selected image = %q", selected.(imageRunner).Image())
+	}
+	byImage, err := resolver.RunnerForImage("sandbox-max", domain.RunnerTypeContainer)
+	if err != nil || byImage.(imageRunner).Image() != "sandbox-max" {
+		t.Fatalf("snapshot image resolution = %v, %v", byImage, err)
+	}
+	if _, err := resolver.RunnerForProfile("opencode-max", domain.RunnerTypeShell); err == nil {
+		t.Fatal("profile/type mismatch was accepted")
 	}
 }

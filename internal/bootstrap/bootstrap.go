@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -74,6 +75,7 @@ func New(opts Options) (*Container, error) {
 // exclusively through these use cases (plan 005 §5 Phase 1).
 type Phase1 struct {
 	Store           *sqlite.Store
+	Config          v1.Config
 	RegisterProject *application.RegisterProject
 	CreateTask      *application.CreateTask
 	TransitionTask  *application.TransitionTask
@@ -176,27 +178,69 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: parse validated runner timeout: %w", err)
 	}
-	// ADR-014: both local runners are constructed; the node default comes from
-	// config and profiles may select either per launch.
+	// ADR-014: local runners are constructed once; profiles may select them
+	// independently. Container profiles receive their own immutable runner
+	// instance when their image differs from the node fallback.
 	runners := map[domain.RunnerType]ports.Runner{
 		domain.RunnerTypeShell: shell.New(),
 		domain.RunnerTypeTmux:  tmux.New(),
 	}
+	profileRunners := map[string]ports.Runner{}
+	containerRunners := map[string]ports.Runner{}
+	containerOptions, cerr := buildContainerRuntimeOptions(cfg.Runner.Container, c.DataDir.Root())
+	if cerr != nil {
+		return nil, fmt.Errorf("bootstrap: container runtime contract: %w", cerr)
+	}
 	if cfg.Runner.Container.Image != "" {
-		containerRunner, cerr := container.New(cfg.Runner.Container.Binary,
-			cfg.Runner.Container.Image, cfg.Runner.Container.MountTarget)
+		containerRunner, cerr := container.New(cfg.Runner.Container.Binary, cfg.Runner.Container.Image, cfg.Runner.Container.MountTarget, containerOptions)
 		if cerr != nil {
 			return nil, fmt.Errorf("bootstrap: container runner: %w", cerr)
 		}
 		runners[domain.RunnerTypeContainer] = containerRunner
+		containerRunners[containerRunnerKey(cfg.Runner.Container.Binary, cfg.Runner.Container.Image, cfg.Runner.Container.MountTarget)] = containerRunner
 	}
-	resolver, err := application.NewStaticRunnerResolver(domain.RunnerType(cfg.Runner.Type), runners)
+	profileNames := make([]string, 0, len(cfg.Run.Profiles))
+	for name := range cfg.Run.Profiles {
+		profileNames = append(profileNames, name)
+	}
+	sort.Strings(profileNames)
+	for _, name := range profileNames {
+		profile := cfg.Run.Profiles[name]
+		runnerType := profile.Runner
+		if runnerType == "" {
+			runnerType = cfg.Runner.Type
+		}
+		if runnerType != string(domain.RunnerTypeContainer) {
+			runner, ok := runners[domain.RunnerType(runnerType)]
+			if !ok {
+				return nil, fmt.Errorf("bootstrap: profile %q runner %q is unavailable", name, runnerType)
+			}
+			profileRunners[name] = runner
+			continue
+		}
+		image, mountTarget, err := configuredContainerProfile(cfg.Runner.Container, profile)
+		if err != nil {
+			return nil, fmt.Errorf("bootstrap: profile %q: %w", name, err)
+		}
+		key := containerRunnerKey(cfg.Runner.Container.Binary, image, mountTarget)
+		runner, ok := containerRunners[key]
+		if !ok {
+			runner, err = container.New(cfg.Runner.Container.Binary, image, mountTarget, containerOptions)
+			if err != nil {
+				return nil, fmt.Errorf("bootstrap: profile %q container runner: %w", name, err)
+			}
+			containerRunners[key] = runner
+		}
+		profileRunners[name] = runner
+	}
+	resolver, err := application.NewProfileRunnerResolver(domain.RunnerType(cfg.Runner.Type), runners, profileRunners)
 	if err != nil {
 		return nil, fmt.Errorf("bootstrap: validated runner type is unavailable: %w", err)
 	}
 	attacher, _ := runners[domain.RunnerTypeTmux].(ports.TerminalAttacher)
 	p := &Phase1{
 		Store:           store,
+		Config:          cfg,
 		RegisterProject: application.NewRegisterProject(store, ids, clock, canon),
 		CreateTask:      application.NewCreateTask(store, ids, clock),
 		TransitionTask:  application.NewTransitionTask(store, ids, clock),
@@ -218,7 +262,7 @@ func (c *Container) phase1(ctx context.Context, cfg v1.Config) (*Phase1, error) 
 		Secrets:         application.NewSecretManager(store, keyVault, ids, clock),
 	}
 	p.Run = application.NewFastRun(store, ids, clock, canon, workspace.New(),
-		p.RegisterProject, p.CreateTask, p.TransitionTask)
+		p.RegisterProject, p.CreateTask, p.TransitionTask, keyVault)
 	p.Continuation = application.NewContinuation(store, ids, clock,
 		p.ReadLogs, p.ListArtifacts)
 	if cfg.Proxy.Enabled {
@@ -366,4 +410,99 @@ func buildOAuthGrants(cfg []v1.ProxyOAuthProfileConfig) map[string]string {
 		out[strings.TrimSpace(prof.Name)] = prof.Grant
 	}
 	return out
+}
+
+func containerRunnerKey(binary, image, mountTarget string) string {
+	return strings.Join([]string{binary, image, mountTarget}, "\x00")
+}
+
+func configuredContainerProfile(base v1.ContainerConfig, profile v1.RunProfile) (string, string, error) {
+	image := strings.TrimSpace(base.Image)
+	mountTarget := strings.TrimSpace(base.MountTarget)
+	if profile.ContainerProfile != "" {
+		selected, ok := base.Profiles[profile.ContainerProfile]
+		if !ok {
+			return "", "", fmt.Errorf("unknown container profile %q", profile.ContainerProfile)
+		}
+		image = strings.TrimSpace(selected.Image)
+		if strings.TrimSpace(selected.MountTarget) != "" {
+			mountTarget = strings.TrimSpace(selected.MountTarget)
+		}
+	}
+	if strings.TrimSpace(profile.ContainerImage) != "" {
+		image = strings.TrimSpace(profile.ContainerImage)
+	}
+	if image == "" {
+		return "", "", fmt.Errorf("container image is not configured")
+	}
+	return image, mountTarget, nil
+}
+
+func buildContainerRuntimeOptions(cfg v1.ContainerConfig, dataRoot string) (container.RuntimeOptions, error) {
+	configDir := strings.TrimSpace(cfg.ConfigDir)
+	if configDir == "" {
+		configDir = filepath.Join(dataRoot, "sandbox-config")
+		if err := ensureDefaultConfigDir(configDir); err != nil {
+			return container.RuntimeOptions{}, err
+		}
+	}
+	if err := validateConfigDir(configDir); err != nil {
+		return container.RuntimeOptions{}, err
+	}
+	return container.RuntimeOptions{
+		ConfigDir:        configDir,
+		StorageVolume:    cfg.StorageVolume,
+		NetworkMode:      cfg.NetworkMode,
+		AllowHostNetwork: cfg.AllowHostNetwork,
+		UserNSMode:       cfg.UserNSMode,
+		AgentAPIPort:     cfg.AgentAPIPort,
+		AgentAPIHostPort: cfg.AgentAPIHostPort,
+	}, nil
+}
+
+// ensureDefaultConfigDir creates the bootstrap-owned config directory only
+// when it is absent. A pre-existing directory may be a read-only Compose bind
+// mount, so it must be validated but never chmod-ed or otherwise modified.
+func ensureDefaultConfigDir(configDir string) error {
+	_, err := os.Lstat(configDir)
+	if err == nil {
+		return nil
+	}
+	if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect dedicated config mount: %w", err)
+	}
+
+	// DataDir.Ensure normally creates the parent first. Keeping this parent
+	// creation makes the helper safe for direct composition tests as well.
+	if err := os.MkdirAll(filepath.Dir(configDir), 0o700); err != nil {
+		return fmt.Errorf("create dedicated config mount parent: %w", err)
+	}
+	if err := os.Mkdir(configDir, 0o700); err != nil {
+		if !os.IsExist(err) {
+			return fmt.Errorf("create dedicated config mount: %w", err)
+		}
+		// Another initializer won the race. Treat it as pre-existing and let
+		// validateConfigDir enforce the same safety checks without chmod-ing it.
+		return nil
+	}
+	return nil
+}
+
+func validateConfigDir(configDir string) error {
+	if !filepath.IsAbs(configDir) || filepath.Clean(configDir) != configDir || strings.Contains(configDir, "..") || strings.ContainsRune(configDir, '\x00') {
+		return fmt.Errorf("configured config mount must be a clean absolute path")
+	}
+	info, err := os.Lstat(configDir)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("configured config mount must be an existing non-symlink directory")
+	}
+	mode := info.Mode().Perm()
+	if mode&0o077 != 0 || mode&0o500 != 0o500 {
+		return fmt.Errorf("configured config mount must be owner-readable and owner-only (mode %o)", mode)
+	}
+	physical, err := filepath.EvalSymlinks(configDir)
+	if err != nil || filepath.Clean(physical) != configDir {
+		return fmt.Errorf("configured config mount must not contain symlink components")
+	}
+	return nil
 }
