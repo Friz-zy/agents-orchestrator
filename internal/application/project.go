@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/rzv/agents-orchestrator/internal/domain"
 	"github.com/rzv/agents-orchestrator/internal/ports"
@@ -66,6 +67,22 @@ func (uc *RegisterProject) Execute(ctx context.Context, in RegisterProjectInput)
 	if err != nil {
 		return RegisterProjectResult{}, err
 	}
+	var result RegisterProjectResult
+	err = uc.store.Atomic(ctx, func(tx ports.Tx) error {
+		var err error
+		result, err = uc.registerTx(ctx, tx, in, uri, now)
+		return err
+	})
+	if err != nil {
+		return RegisterProjectResult{}, err
+	}
+	return result, nil
+}
+
+// registerTx persists a fully canonical project/resource pair on an existing
+// transaction. FastRun uses this to make resolve-or-create atomic with its
+// deterministic lookup; callers must not pass uncanonicalized local URIs.
+func (uc *RegisterProject) registerTx(ctx context.Context, tx ports.Tx, in RegisterProjectInput, uri string, now time.Time) (RegisterProjectResult, error) {
 
 	pid, err := uc.prefixedID("proj")
 	if err != nil {
@@ -106,32 +123,23 @@ func (uc *RegisterProject) Execute(ctx context.Context, in RegisterProjectInput)
 		return RegisterProjectResult{}, fmt.Errorf("register project: %w", err)
 	}
 
-	var result RegisterProjectResult
-	err = uc.store.Atomic(ctx, func(tx ports.Tx) error {
-		if err := tx.CreateProject(ctx, project); err != nil {
-			return err
-		}
-		if err := tx.CreateResource(ctx, resource); err != nil {
-			return err
-		}
-		if _, err := tx.AppendAudit(ctx, domain.AuditEvent{
-			ID:        auditID,
-			ProjectID: pid,
-			Actor:     in.CreatedBy,
-			Action:    "project.registered",
-			Detail:    auditDetail("registered project %q with resource %q (%s)", project.Name, resource.Name, resource.Type),
-			CreatedAt: now,
-		}); err != nil {
-			return err
-		}
-		result.Project = project
-		result.Resource = resource
-		return nil
-	})
-	if err != nil {
+	if err := tx.CreateProject(ctx, project); err != nil {
 		return RegisterProjectResult{}, err
 	}
-	return result, nil
+	if err := tx.CreateResource(ctx, resource); err != nil {
+		return RegisterProjectResult{}, err
+	}
+	if _, err := tx.AppendAudit(ctx, domain.AuditEvent{
+		ID:        auditID,
+		ProjectID: pid,
+		Actor:     in.CreatedBy,
+		Action:    "project.registered",
+		Detail:    auditDetail("registered project %q with resource %q (%s)", project.Name, resource.Name, resource.Type),
+		CreatedAt: now,
+	}); err != nil {
+		return RegisterProjectResult{}, err
+	}
+	return RegisterProjectResult{Project: project, Resource: resource}, nil
 }
 
 // canonicalizeURI resolves a local resource URI to canonical absolute form and
@@ -143,6 +151,12 @@ func (uc *RegisterProject) canonicalizeURI(r ResourceInput) (string, error) {
 	}
 	if r.URI == "" {
 		return "", domain.ErrEmptyURI
+	}
+	if strings.ContainsRune(r.URI, '\x00') {
+		return "", fmt.Errorf("register project: resource uri contains NUL")
+	}
+	if r.Type == domain.ResourceTypeLocalDir && domain.IsRemoteURI(r.URI) {
+		return "", fmt.Errorf("register project: local_dir resource must use a local path")
 	}
 	if r.Type == domain.ResourceTypeLocalDir || (r.Type == domain.ResourceTypeGitRepo && !domain.IsRemoteURI(r.URI)) {
 		canonical, err := uc.canon.CanonicalLocalURI(r.URI)

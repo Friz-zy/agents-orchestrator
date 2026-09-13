@@ -104,6 +104,21 @@ func TestStartSessionUnknownModeRejected(t *testing.T) {
 	}
 }
 
+func TestStartSessionRejectsUnsafeProvisionedWorktreePath(t *testing.T) {
+	start, _, runner, worktrees, _, taskID, _ := newFakeStart(t, nil, "")
+	worktrees.path = "../escaped"
+	_, err := start.Execute(context.Background(), application.StartSessionInput{
+		TaskID: taskID, Actor: "op", Argv: []string{"/bin/echo", "hi"},
+		ExecutionMode: string(domain.ExecutionModeIsolated),
+	})
+	if err == nil || !strings.Contains(err.Error(), "effective worktree path is unsafe") {
+		t.Fatalf("unsafe provisioned path accepted: %v", err)
+	}
+	if runner.request.SessionID != "" {
+		t.Fatal("runner spawned with unsafe worktree path")
+	}
+}
+
 // TestSnapshotRoundTripLegacyRowsDefaultToIsolated proves migration v5
 // semantics through the store: rows without an explicit mode read back as
 // isolated_worktree.

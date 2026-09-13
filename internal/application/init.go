@@ -5,7 +5,9 @@ package application
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 
 	"github.com/rzv/agents-orchestrator/internal/config/v1"
 	"github.com/rzv/agents-orchestrator/internal/ports"
@@ -54,7 +56,19 @@ func (uc *InitDataDir) Execute(ctx context.Context) (InitResult, error) {
 		return InitResult{}, fmt.Errorf("init: generated config failed validation: %w", err)
 	}
 
-	if err := uc.config.WriteConfig(ctx, yaml); err != nil {
+	if existing, readErr := uc.config.ReadConfig(ctx); readErr == nil {
+		// Init is safe to repeat: a valid operator config is preserved rather
+		// than silently reset to defaults. Revalidate it so a partial/corrupt
+		// data directory fails closed instead of appearing initialized.
+		if err := ValidateYAML(existing); err != nil {
+			return InitResult{}, fmt.Errorf("init: existing config failed validation: %w", err)
+		}
+		if err := uc.config.WriteConfig(ctx, existing); err != nil {
+			return InitResult{}, fmt.Errorf("init: secure existing config: %w", err)
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		return InitResult{}, fmt.Errorf("init: read existing config: %w", readErr)
+	} else if err := uc.config.WriteConfig(ctx, yaml); err != nil {
 		return InitResult{}, fmt.Errorf("init: write config: %w", err)
 	}
 

@@ -93,6 +93,29 @@ func TestInitIdempotent(t *testing.T) {
 	}
 }
 
+func TestInitDoesNotOverwriteExistingValidConfig(t *testing.T) {
+	ctx := context.Background()
+	dd := newIsolatedManager(t)
+	initUC := application.NewInitDataDir(dd, dd)
+	if _, err := initUC.Execute(ctx); err != nil {
+		t.Fatalf("first init: %v", err)
+	}
+	custom := []byte("version: 1\nnode:\n  operator: local\nrunner:\n  type: shell\n  timeout: 5m\n")
+	if err := os.WriteFile(dd.ConfigPath(), custom, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := initUC.Execute(ctx); err != nil {
+		t.Fatalf("second init: %v", err)
+	}
+	got, err := os.ReadFile(dd.ConfigPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(custom) {
+		t.Fatalf("init overwrote existing config:\n%s", got)
+	}
+}
+
 // TestValidateRejectsTamperedConfig verifies that modifying the config after
 // init causes validation to fail — confirming the validation pipeline is real.
 func TestValidateRejectsTamperedConfig(t *testing.T) {
@@ -106,7 +129,7 @@ func TestValidateRejectsTamperedConfig(t *testing.T) {
 	}
 
 	// Tamper: set an unsupported runner type.
-	tampered := []byte("version: 1\nnode:\n  operator: local\nrunner:\n  type: docker\n  timeout: 1h\n")
+	tampered := []byte("version: 1\nnode:\n  operator: local\nrunner:\n  type: kubernetes\n  timeout: 1h\n")
 	if err := os.WriteFile(dd.ConfigPath(), tampered, 0o600); err != nil {
 		t.Fatalf("write tampered config: %v", err)
 	}

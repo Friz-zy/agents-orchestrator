@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rzv/agents-orchestrator/internal/adapters/idgen"
@@ -30,7 +31,7 @@ type fastFixture struct {
 type errInspector struct{}
 
 func (errInspector) GitToplevel(context.Context, string) (string, error) {
-	return "", fmt.Errorf("stub: not inside a git repository")
+	return "", fmt.Errorf("stub: %w", ports.ErrNotGitRepository)
 }
 
 func newFastRunFixture(t *testing.T) fastFixture {
@@ -140,6 +141,9 @@ func TestFastRunCreatesDynamicProjectInsideGitRepo(t *testing.T) {
 	if !res.DynamicProj || res.DiscoveryKind != "created" {
 		t.Fatalf("expected dynamic creation, got kind=%s dynamic=%v", res.DiscoveryKind, res.DynamicProj)
 	}
+	if res.Mode != string(domain.ExecutionModeIsolated) || res.Resource.Type != domain.ResourceTypeGitRepo {
+		t.Fatalf("git projectless mode/resource = %q/%q, want isolated_worktree/git_repo", res.Mode, res.Resource.Type)
+	}
 	if !strings.HasPrefix(res.Resource.URI, repo+string(filepath.Separator)) && res.Resource.URI != repo {
 		t.Fatalf("dynamic resource uri %q not rooted at repo %q", res.Resource.URI, repo)
 	}
@@ -166,18 +170,157 @@ func TestFastRunCreatesDynamicProjectInsideGitRepo(t *testing.T) {
 	}
 }
 
-func TestFastRunFailsOutsideGitRepository(t *testing.T) {
-	// Hermetic: the real inspector would find this repository's own root
-	// because test temp dirs live inside the checkout (GOTMPDIR). The stub
-	// pins the contract instead of the environment.
+func TestFastRunCreatesAndReusesManagedNonGitProject(t *testing.T) {
 	f := newFastRunWithInspector(t, errInspector{})
 	plain := filepath.Join(f.root, "plain")
 	if err := os.MkdirAll(plain, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_, err := f.fast.Resolve(context.Background(), application.FastRunInput{WorkingDir: plain, Request: "work"})
-	if err == nil || !strings.Contains(err.Error(), "not inside a git repository") || !strings.Contains(err.Error(), "--project") {
-		t.Fatalf("expected actionable failure outside git, got %v", err)
+	ctx := context.Background()
+
+	first, err := f.fast.Resolve(ctx, application.FastRunInput{
+		WorkingDir:   plain,
+		Request:      "work in a plain directory",
+		Mode:         string(domain.ExecutionModeCurrent),
+		ModeExplicit: true,
+		Actor:        "operator",
+	})
+	if err != nil {
+		t.Fatalf("non-git resolve: %v", err)
+	}
+	if !first.DynamicProj || first.DiscoveryKind != "created" {
+		t.Fatalf("non-git discovery = created=%v kind=%q", first.DynamicProj, first.DiscoveryKind)
+	}
+	if first.Resource.Type != domain.ResourceTypeLocalDir || first.Mode != string(domain.ExecutionModeCurrent) {
+		t.Fatalf("non-git resource/mode = %q/%q, want local_dir/current_worktree", first.Resource.Type, first.Mode)
+	}
+
+	child := filepath.Join(plain, "nested")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	second, err := f.fast.Resolve(ctx, application.FastRunInput{WorkingDir: child, Request: "continue", Mode: string(domain.ExecutionModeCurrent), ModeExplicit: true, Actor: "operator"})
+	if err != nil {
+		t.Fatalf("non-git reuse: %v", err)
+	}
+	if second.DynamicProj || second.Project.ID != first.Project.ID {
+		t.Fatalf("non-git project was not reused: first=%s second=%s dynamic=%v", first.Project.ID, second.Project.ID, second.DynamicProj)
+	}
+	if second.Resource.Type != domain.ResourceTypeLocalDir || second.Mode != string(domain.ExecutionModeCurrent) {
+		t.Fatalf("reused non-git resource/mode = %q/%q", second.Resource.Type, second.Mode)
+	}
+	events, err := f.store.ReadAudit(ctx, first.Project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resolved bool
+	for _, event := range events {
+		if event.Action == "run.resolved" && strings.Contains(event.Detail, "workspace=non-git") && strings.Contains(event.Detail, "mode=current_worktree") {
+			resolved = true
+		}
+	}
+	if !resolved {
+		t.Fatalf("non-git resolution was not auditable: %+v", events)
+	}
+}
+
+func TestFastRunRejectsExplicitIsolationForNonGitWithoutCreatingProject(t *testing.T) {
+	f := newFastRunWithInspector(t, errInspector{})
+	plain := filepath.Join(f.root, "plain")
+	if err := os.MkdirAll(plain, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.fast.Resolve(context.Background(), application.FastRunInput{
+		WorkingDir:   plain,
+		Request:      "must not persist",
+		Mode:         string(domain.ExecutionModeIsolated),
+		ModeExplicit: true,
+	})
+	if err == nil || !strings.Contains(err.Error(), "non-Git") {
+		t.Fatalf("explicit isolated non-git launch = %v", err)
+	}
+	projects, err := f.store.ListProjects(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 0 {
+		t.Fatalf("rejected non-git launch persisted %d projects", len(projects))
+	}
+}
+
+func TestFastRunResolveOrCreateIsAtomicForConcurrentNonGitLaunches(t *testing.T) {
+	f := newFastRunWithInspector(t, errInspector{})
+	plain := filepath.Join(f.root, "parallel")
+	if err := os.MkdirAll(plain, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const launches = 6
+	results := make(chan application.FastRunResult, launches)
+	errors := make(chan error, launches)
+	var wg sync.WaitGroup
+	for i := 0; i < launches; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			result, err := f.fast.Resolve(context.Background(), application.FastRunInput{WorkingDir: plain, Request: "parallel", Mode: string(domain.ExecutionModeCurrent), ModeExplicit: true})
+			if err != nil {
+				errors <- err
+				return
+			}
+			results <- result
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errors)
+	for err := range errors {
+		t.Fatalf("concurrent resolve failed: %v", err)
+	}
+	var first domain.ID
+	for result := range results {
+		if first == "" {
+			first = result.Project.ID
+		}
+		if result.Project.ID != first || result.Resource.Type != domain.ResourceTypeLocalDir {
+			t.Fatalf("concurrent result project/resource = %s/%s, first=%s", result.Project.ID, result.Resource.Type, first)
+		}
+	}
+	projects, err := f.store.ListProjects(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projects) != 1 {
+		t.Fatalf("concurrent resolve created %d projects, want 1", len(projects))
+	}
+}
+
+func TestFastRunAllowsOutsideGitRepository(t *testing.T) {
+	// Hermetic: the real inspector would find this repository's own root
+	// because test temp dirs live inside the checkout (GOTMPDIR). The stub
+	// pins the non-Git contract instead of the environment.
+	f := newFastRunWithInspector(t, errInspector{})
+	plain := filepath.Join(f.root, "plain")
+	if err := os.MkdirAll(plain, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	result, err := f.fast.Resolve(context.Background(), application.FastRunInput{WorkingDir: plain, Request: "work", Mode: string(domain.ExecutionModeCurrent), ModeExplicit: true})
+	if err != nil {
+		t.Fatalf("non-git projectless run failed: %v", err)
+	}
+	if result.Resource.Type != domain.ResourceTypeLocalDir || result.Mode != string(domain.ExecutionModeCurrent) {
+		t.Fatalf("non-git result = resource %s mode %s", result.Resource.Type, result.Mode)
+	}
+}
+
+func TestFastRunRejectsImplicitNonGitExecution(t *testing.T) {
+	f := newFastRunWithInspector(t, errInspector{})
+	plain := filepath.Join(f.root, "implicit-non-git")
+	if err := os.MkdirAll(plain, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.fast.Resolve(context.Background(), application.FastRunInput{WorkingDir: plain, Request: "must choose a mode"})
+	if err == nil || !strings.Contains(err.Error(), "explicit") {
+		t.Fatalf("implicit non-Git execution was accepted: %v", err)
 	}
 }
 
