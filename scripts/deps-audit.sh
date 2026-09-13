@@ -14,7 +14,9 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 export GOTMPDIR="${GOTMPDIR:-$PWD/.gotmp}"
-mkdir -p "$GOTMPDIR" /tmp/kilo
+GOVULNCHECK_VERSION=v1.1.4
+GOVULNCHECK_BIN="$GOTMPDIR/bin/govulncheck"
+mkdir -p "$GOTMPDIR" "$(dirname "$GOVULNCHECK_BIN")" /tmp/kilo
 
 echo "== [1/3] go mod verify (sum.golang.org notarization) =="
 go mod verify
@@ -60,11 +62,10 @@ print(f"osv: clean across {len(mods)} binary-reachable modules")
 PYEOF
 
 echo "== extra: govulncheck (call-graph reachability) =="
-GOVULN="$(go env GOPATH)/bin/govulncheck"
-if [ ! -x "$GOVULN" ]; then
-	go install golang.org/x/vuln/cmd/govulncheck@latest
-	GOVULN="$(go env GOPATH)/bin/govulncheck"
+if [ ! -x "$GOVULNCHECK_BIN" ]; then
+	GOBIN="$(dirname "$GOVULNCHECK_BIN")" \
+		go install "golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}"
 fi
-"$GOVULN" ./...
+"$GOVULNCHECK_BIN" ./...
 
 echo "=== deps-audit: PASS ==="

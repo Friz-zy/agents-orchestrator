@@ -2,10 +2,13 @@ GOTMPDIR ?= $(CURDIR)/.gotmp
 BINARY ?= agents
 CMD ?= ./cmd/agents
 SCHEMA_ARTIFACT ?= docs/schema/config.v1.json
+SANDBOX_IMAGE ?= agents-orchestrator-sandbox
+SANDBOX_DOCKERFILE ?= Dockerfile.sandbox-min
+SANDBOX_REFRESH_WEEK ?= $(shell date -u +%G-W%V)
 
 # Non-mutating check targets: fmt-check, vet, test, test-integration, race, smoke.
 # The "fmt" target (which writes) is intentionally excluded from CI checks.
-.PHONY: help tmp tidy fmt fmt-check vet test test-unit test-integration race smoke schema schema-check build clean
+.PHONY: help tmp tidy fmt fmt-check vet test test-unit test-integration race smoke schema schema-check sandbox-static sandbox-build build clean
 
 help:
 	@printf '%s\n' 'Non-mutating checks (CI-safe):'
@@ -16,6 +19,8 @@ help:
 	@printf '%s\n' '  make race            - run tests with race detector'
 	@printf '%s\n' '  make smoke           - build binary and run init->validate in a temp dir'
 	@printf '%s\n' '  make schema-check    - verify generated JSON schema artifact is up to date'
+	@printf '%s\n' '  make sandbox-static  - validate sandbox shell, Compose, and pinning contracts'
+	@printf '%s\n' '  make sandbox-build   - build the pinned sandbox image with a weekly refresh label'
 	@printf '%s\n' '  make ci              - run all CI checks'
 	@printf '%s\n' ''
 	@printf '%s\n' 'Mutating targets (not in CI):'
@@ -68,6 +73,16 @@ schema-check: tmp
 		echo "JSON schema artifact is out of date. Run: make schema"; exit 1; \
 	fi
 
+sandbox-static:
+	./scripts/sandbox-static-check.sh
+
+sandbox-build: sandbox-static
+	docker build \
+		--file "$(SANDBOX_DOCKERFILE)" \
+		--build-arg "SANDBOX_REFRESH_WEEK=$(SANDBOX_REFRESH_WEEK)" \
+		--tag "$(SANDBOX_IMAGE):sandbox" \
+		.
+
 # Smoke: build the binary and run init->validate in a hermetic temp dir.
 smoke: tmp
 	GOTMPDIR="$(GOTMPDIR)" go build -o "$(BINARY)" "$(CMD)"; \
@@ -78,7 +93,7 @@ smoke: tmp
 	./"$(BINARY)" config validate --data-dir "$$tmpdir/data" || exit 1; \
 	echo "=== Smoke: PASS ==="
 
-ci: fmt-check vet test-unit test-integration race schema-check smoke
+ci: sandbox-static fmt-check vet test-unit test-integration race schema-check smoke
 	@echo "=== All CI checks passed ==="
 	@$(MAKE) deps-audit
 
