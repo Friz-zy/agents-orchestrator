@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 )
 
 // TestSmokePrimaryFlowEndToEnd executes the documented README primary flow
@@ -45,6 +47,25 @@ func TestSmokePrimaryFlowEndToEnd(t *testing.T) {
 	repo := disposableRepo(t)
 
 	run("init", "--data-dir", data)
+	// The primary flow intentionally uses the host shell runner so it remains
+	// hermetic on CI nodes without a container engine; generated defaults still
+	// select Docker for fresh agent runs.
+	rawConfig, err := os.ReadFile(filepath.Join(data, "config.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := v1.DecodeYAMLStrict(rawConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Runner.Type = "shell"
+	rawConfig, err = v1.MarshalYAML(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "config.yaml"), rawConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	run("config", "validate", "--data-dir", data)
 
 	projectID := extractID(t, run("project", "register", "--data-dir", data,

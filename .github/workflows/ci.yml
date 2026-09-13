@@ -3,20 +3,275 @@ name: CI
 on:
   push:
     branches: [main, master]
+    tags:
+      - 'v*'
   pull_request:
     branches: [main, master]
+  schedule:
+    # Weekly refreshes rebuild the images from the default branch.
+    - cron: '00 10 * * 3'
 
-# Phase 0 quality baseline: fmt-check, vet, unit, integration, race, smoke.
-# All checks are non-mutating and hermetic (executable temporary directory).
+permissions:
+  contents: read
+
+env:
+  TARGET_PLATFORMS: linux/amd64,linux/arm64
+  # setup-qemu-action runs this image with --privileged on the hosted runner.
+  # Keep the tag for operator readability, but make the digest authoritative.
+  QEMU_IMAGE: docker.io/tonistiigi/binfmt:qemu-v10.2.3-68@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+  BUILDX_VERSION: v0.37.0
+  BUILDKIT_IMAGE: moby/buildkit:v0.33.0@sha256:6c2fa84a6b61ccd72899dde4239f8d5717f05f9a8ca6f3cad185fb1a95a94de3
+
+# The workflow deliberately separates build-only pull requests from registry
+# publication.  The pull-request job has no package write permission, never
+# logs in to GHCR, and does not use repository secrets.
 jobs:
-  check:
-    name: fmt-check / vet / unit / integration / race / smoke
+  workflow_static:
+    name: Workflow and Dockerfile matrix static validation
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: none
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Validate workflow invariants
+        env:
+          WORKFLOW_PATH: .github/workflows/ci.yml
+        run: |
+          set -euo pipefail
+          python3 - "$WORKFLOW_PATH" <<'PY'
+          from __future__ import annotations
+
+          import re
+          import sys
+          from pathlib import Path
+
+          workflow_path = Path(sys.argv[1])
+          workflow_text = workflow_path.read_text(encoding="utf-8")
+          expected_dockerfiles = {
+              "Dockerfile",
+              "Dockerfile.sandbox-all",
+              "Dockerfile.sandbox-min",
+          }
+          discovered_dockerfiles = {
+              path.name
+              for path in Path(".").glob("Dockerfile*")
+              if path.is_file()
+          }
+          if discovered_dockerfiles != expected_dockerfiles:
+              raise SystemExit(
+                  "root Dockerfile drift: "
+                  f"expected {sorted(expected_dockerfiles)}, "
+                  f"found {sorted(discovered_dockerfiles)}"
+              )
+
+          def job_block(job_name: str, next_job_name: str | None) -> str:
+              start_match = re.search(
+                  rf"^  {re.escape(job_name)}:\s*$",
+                  workflow_text,
+                  flags=re.MULTILINE,
+              )
+              if start_match is None:
+                  raise SystemExit(f"missing workflow job: {job_name}")
+              if next_job_name is None:
+                  return workflow_text[start_match.end() :]
+              end_match = re.search(
+                  rf"^  {re.escape(next_job_name)}:\s*$",
+                  workflow_text[start_match.end() :],
+                  flags=re.MULTILINE,
+              )
+              if end_match is None:
+                  raise SystemExit(
+                      f"missing workflow job after {job_name}: {next_job_name}"
+                  )
+              end_index = start_match.end() + end_match.start()
+              return workflow_text[start_match.end() : end_index]
+
+          for job_name, next_job_name in (
+              ("container_pr", "weekly_quarantine"),
+              ("container_publish", None),
+          ):
+              matrix_dockerfiles = set(
+                  re.findall(
+                      r"^\s*-\s+dockerfile:\s*([^\s#]+)\s*$",
+                      job_block(job_name, next_job_name),
+                      flags=re.MULTILINE,
+                  )
+              )
+              if matrix_dockerfiles != expected_dockerfiles:
+                  raise SystemExit(
+                      f"Dockerfile matrix drift in {job_name}: "
+                      f"expected {sorted(expected_dockerfiles)}, "
+                      f"found {sorted(matrix_dockerfiles)}"
+                  )
+
+          required_markers = (
+              "linux/amd64,linux/arm64",
+              "type=sha,prefix=sha-,format=long",
+              "type=raw,value=latest",
+              "type=semver,pattern={{version}}",
+              "type=raw,value=",
+              "type=raw,value=${{ github.sha }}-${{ steps.refresh.outputs.date }},enable=${{ github.event_name == 'schedule' }}",
+              "github.sha",
+              "steps.refresh.outputs.date",
+              "QEMU_IMAGE",
+              "BUILDX_VERSION",
+              "BUILDKIT_IMAGE",
+              "docker buildx imagetools inspect",
+              "docker buildx imagetools create",
+              "fetch-depth: 0",
+              "fetch-tags: true",
+              "git merge-base --is-ancestor",
+              "environment: release",
+              "cancel-in-progress: false",
+              "quarantine gate: FAIL closed",
+              "weekly_quarantine.result == 'success'",
+              "make deps-audit",
+              "sbom: true",
+              "provenance: mode=max",
+              "push: false",
+              "push: true",
+              "packages: write",
+          )
+          for marker in required_markers:
+              if marker not in workflow_text:
+                  raise SystemExit(f"workflow marker missing: {marker}")
+
+          if not re.search(
+              r"QEMU_IMAGE:\s+\S+@sha256:[0-9a-f]{64}", workflow_text
+          ):
+              raise SystemExit("QEMU image is not digest pinned")
+          if not re.search(
+              r"BUILDKIT_IMAGE:\s+\S+@sha256:[0-9a-f]{64}", workflow_text
+          ):
+              raise SystemExit("BuildKit image is not digest pinned")
+          if not re.search(r"BUILDX_VERSION:\s+v[0-9]+\.[0-9]+\.[0-9]+", workflow_text):
+              raise SystemExit("Buildx is not pinned to an exact release")
+          root_dockerfile = Path("Dockerfile").read_text(encoding="utf-8")
+          if not re.search(
+              r"^# syntax=docker/dockerfile:1\.7@sha256:[0-9a-f]{64}$",
+              root_dockerfile,
+              flags=re.MULTILINE,
+          ):
+              raise SystemExit("root Dockerfile frontend syntax is not digest pinned")
+          if not re.search(
+              r"^FROM docker\.io/library/golang:1\.25-bookworm@sha256:[0-9a-f]{64} AS build$",
+              root_dockerfile,
+              flags=re.MULTILINE,
+          ):
+              raise SystemExit("primary Go builder is not digest pinned")
+          qemu_setup_count = workflow_text.count("uses: docker/setup-qemu-action@")
+          if workflow_text.count("image: ${{ env.QEMU_IMAGE }}") != qemu_setup_count:
+              raise SystemExit("every QEMU setup must use the digest-pinned image")
+          if workflow_text.count("cache-image: false") != qemu_setup_count:
+              raise SystemExit("every QEMU setup must disable mutable image caching")
+          buildx_setup_count = workflow_text.count("uses: docker/setup-buildx-action@")
+          if workflow_text.count("version: ${{ env.BUILDX_VERSION }}") != buildx_setup_count:
+              raise SystemExit("every Buildx setup must pin the exact version")
+          if workflow_text.count("image=${{ env.BUILDKIT_IMAGE }}") != buildx_setup_count:
+              raise SystemExit("every Buildx setup must use the digest-pinned BuildKit image")
+          for floating in (
+              "tonistiigi/binfmt:" + "latest",
+              "moby/buildkit:" + "latest",
+              "moby/buildkit:" + "buildx-stable-1",
+              "platforms:" + " all",
+              "govulncheck@" + "latest",
+          ):
+              if floating in workflow_text:
+                  raise SystemExit(f"floating CI dependency present: {floating}")
+
+          audit_text = Path("scripts/deps-audit.sh").read_text(encoding="utf-8")
+          if "govulncheck@" + "latest" in audit_text:
+              raise SystemExit("dependency audit installs govulncheck from latest")
+          if "GOVULNCHECK_VERSION=v1.1.4" not in audit_text:
+              raise SystemExit("dependency audit tool version is not pinned")
+          if "GOBIN=" not in audit_text or "go env GOPATH" in audit_text:
+              raise SystemExit("dependency audit tool must stay in the project temp bin")
+
+          action_references = re.findall(
+              r"^\s+uses:\s+([^\s#]+)", workflow_text, flags=re.MULTILINE
+          )
+          for action_reference in action_references:
+              if not re.fullmatch(r"[^@]+@[0-9a-f]{40}", action_reference):
+                  raise SystemExit(
+                      "third-party action is not pinned to an immutable SHA: "
+                      f"{action_reference}"
+                  )
+
+          checkout_count = len(
+              re.findall(
+                  r"^\s+uses:\s+actions/checkout@[0-9a-f]{40}\s*(?:#.*)?$",
+                  workflow_text,
+                  flags=re.MULTILINE,
+              )
+          )
+          persist_false_count = len(
+              re.findall(
+                  r"^\s+persist-credentials:\s+false\s*$",
+                  workflow_text,
+                  flags=re.MULTILINE,
+              )
+          )
+          if checkout_count != persist_false_count:
+              raise SystemExit(
+                  "every checkout must set persist-credentials: false "
+                  f"(checkouts={checkout_count}, settings={persist_false_count})"
+              )
+
+          pull_request_start = re.search(
+              r"^  container_pr:\s*$", workflow_text, flags=re.MULTILINE
+          )
+          publish_start = re.search(
+              r"^  container_publish:\s*$", workflow_text, flags=re.MULTILINE
+          )
+          if pull_request_start is None or publish_start is None:
+              raise SystemExit("container build jobs are missing")
+          pull_request_job = workflow_text[
+              pull_request_start.end() : publish_start.start()
+          ]
+          for forbidden in (
+              "packages: write",
+              "secrets.",
+              "docker/login-action",
+              "push: true",
+              "docker buildx imagetools create",
+          ):
+              if forbidden in pull_request_job:
+                  raise SystemExit(
+                      f"pull-request build job contains forbidden value: {forbidden}"
+                  )
+
+          publish_job = workflow_text[publish_start.end() :]
+          if "environment: release" not in publish_job:
+              raise SystemExit("publication job is not attached to the release environment")
+          if "cancel-in-progress: false" not in publish_job:
+              raise SystemExit("publication concurrency must not cancel an active writer")
+          if "fetch-depth: 0" not in publish_job or "fetch-tags: true" not in publish_job:
+              raise SystemExit("publication checkout must include complete tag history")
+          if "tags: ${{ steps.meta.outputs.tags }}" in publish_job:
+              raise SystemExit("publication build must not write metadata aliases directly")
+          print("workflow static checks: PASS")
+          PY
+
+  quality_checks:
+    name: fmt-check / vet / unit / integration / race / smoke / sandbox-static / deps-audit
+    needs: workflow_static
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: none
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
         with:
           go-version-file: go.mod
           cache: true
@@ -26,9 +281,16 @@ jobs:
 
       - name: Tmux preflight
         run: |
+          set -euo pipefail
           sudo apt-get update
           sudo apt-get install --yes tmux
           tmux -V
+
+      - name: Sandbox static checks
+        run: make sandbox-static
+
+      - name: Dependency audit (pinned toolchain)
+        run: make deps-audit
 
       - name: Format check (non-mutating)
         run: make fmt-check
@@ -50,3 +312,613 @@ jobs:
 
       - name: Smoke (init -> validate)
         run: make smoke
+
+  container_pr:
+    name: PR container build (${{ matrix.image_name }})
+    if: github.event_name == 'pull_request'
+    needs: [workflow_static, quality_checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: none
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dockerfile: Dockerfile
+            image: ghcr.io/friz-zy/agents-orchestrator
+            image_name: orchestrator
+          - dockerfile: Dockerfile.sandbox-all
+            image: ghcr.io/friz-zy/agents-orchestrator-sandbox-all
+            image_name: sandbox-all
+          - dockerfile: Dockerfile.sandbox-min
+            image: ghcr.io/friz-zy/agents-orchestrator-sandbox-min
+            image_name: sandbox-min
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+        with:
+          image: ${{ env.QEMU_IMAGE }}
+          platforms: arm64
+          cache-image: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: |
+            image=${{ env.BUILDKIT_IMAGE }}
+          cache-binary: false
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
+        with:
+          images: ${{ matrix.image }}
+          tags: |
+            type=sha,prefix=sha-,format=long
+          labels: |
+            org.opencontainers.image.source=https://github.com/Friz-zy/agents-orchestrator
+            org.opencontainers.image.title=${{ matrix.image_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      - name: Build all target platforms (no push)
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ env.TARGET_PLATFORMS }}
+          push: false
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          sbom: true
+          provenance: mode=max
+
+  weekly_quarantine:
+    name: Weekly image package quarantine preflight
+    if: >-
+      github.event_name == 'schedule' ||
+      (
+        github.event_name == 'push' &&
+        (
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+          (github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v'))
+        )
+      )
+    needs: [workflow_static, quality_checks]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: none
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      # The image Dockerfiles own the quarantine defaults. This job never
+      # overrides them. It fails closed for managers that have an authoritative
+      # seven-day control and verifies native integrity controls for dnf. A
+      # manager without a native publication-age control is not reported as
+      # age-gated; its latest-resolution residual risk is documented in the
+      # Dockerfile instead.
+      - name: Verify image quarantine contract
+        run: |
+          set -euo pipefail
+          make sandbox-static
+          python3 <<'PY'
+          from __future__ import annotations
+
+          import re
+          from pathlib import Path
+
+          dockerfiles = (
+              Path("Dockerfile.sandbox-all"),
+              Path("Dockerfile.sandbox-min"),
+          )
+          def env_default(text: str, key: str, value: str) -> bool:
+              values = re.findall(rf"(?m)^\s*{re.escape(key)}=([^\s\\]+)", text)
+              return bool(values) and values[-1] == value
+
+          supported_age_controls = {
+              "uv": (re.compile(r"\buv\s+(?:tool\s+)?install\b"), "UV_EXCLUDE_NEWER", "P7D"),
+              "npm": (re.compile(r"\bnpm\s+(?:install|ci|update)\b"), "npm_config_min_release_age", "7"),
+          }
+          configured_native_controls = {
+              "dnf": ("install_weak_deps=False", "gpgcheck=1", "repo_gpgcheck=1", "localpkg_gpgcheck=1"),
+          }
+          age_gated: set[str] = set()
+          latest_residual: set[str] = set()
+          for dockerfile in dockerfiles:
+              text = dockerfile.read_text(encoding="utf-8")
+              for manager, (pattern, key, value) in supported_age_controls.items():
+                  if pattern.search(text):
+                      if not env_default(text, key, value):
+                          raise SystemExit(
+                              f"quarantine gate: FAIL closed; {manager} requires "
+                              f"image-level {key}={value} in {dockerfile}"
+                          )
+                      age_gated.add(manager)
+              if re.search(r"(?m)^\s*RUN\s+dnf\s+install\b", text):
+                  controls = configured_native_controls["dnf"]
+                  missing = [marker for marker in controls if marker not in text]
+                  if missing:
+                      raise SystemExit(
+                          "quarantine gate: FAIL closed; dnf native integrity controls "
+                          f"missing in {dockerfile}: {', '.join(missing)}"
+                      )
+                  latest_residual.add("dnf")
+
+          names = ", ".join(sorted(age_gated)) or "none"
+          if latest_residual:
+              print(
+                  "quarantine gate: PASS for supported age-controlled managers: "
+                  f"{names}; latest-resolution residual risk remains for: "
+                  f"{', '.join(sorted(latest_residual))}"
+              )
+          else:
+              print(f"quarantine gate: PASS for supported age-controlled managers: {names}")
+          PY
+
+  container_publish:
+    name: Publish containers / weekly refresh (${{ matrix.image_name }})
+    if: >-
+      always() &&
+      needs.workflow_static.result == 'success' &&
+      needs.quality_checks.result == 'success' &&
+      needs.weekly_quarantine.result == 'success' &&
+      (
+        (
+          github.event_name == 'push' &&
+          (
+            github.ref == format('refs/heads/{0}', github.event.repository.default_branch) ||
+            (github.ref_type == 'tag' && startsWith(github.ref, 'refs/tags/v'))
+          )
+        ) ||
+        (
+          github.event_name == 'schedule' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        )
+      )
+    needs: [workflow_static, quality_checks, weekly_quarantine]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    # One writer per image prevents overlapping default-branch and scheduled
+    # runs from racing while updating latest.  Never cancel an active writer.
+    environment: release
+    concurrency:
+      group: ${{ format('{0}-ghcr-publish-{1}', github.workflow, matrix.image_name) }}
+      cancel-in-progress: false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - dockerfile: Dockerfile
+            image: ghcr.io/friz-zy/agents-orchestrator
+            image_name: orchestrator
+          - dockerfile: Dockerfile.sandbox-all
+            image: ghcr.io/friz-zy/agents-orchestrator-sandbox-all
+            image_name: sandbox-all
+          - dockerfile: Dockerfile.sandbox-min
+            image: ghcr.io/friz-zy/agents-orchestrator-sandbox-min
+            image_name: sandbox-min
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          fetch-tags: true
+
+      # A tag is publish-authorized only after it is a semver Git tag whose
+      # target is the event SHA and is descended from the fetched default
+      # branch. Repository rulesets must protect that branch; Actions cannot
+      # inspect branch-protection configuration at runtime.
+      - name: Validate trusted Git tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            printf 'ref is not a supported semver Git tag: %s\n' "$REF_NAME" >&2
+            exit 1
+          fi
+          if [[ ! "$DEFAULT_BRANCH" =~ ^[A-Za-z0-9._/-]+$ || "$DEFAULT_BRANCH" == -* ]]; then
+            printf '%s\n' 'default branch name failed validation' >&2
+            exit 1
+          fi
+
+          tag_commit="$(git rev-parse --verify "refs/tags/${REF_NAME}^{commit}")"
+          default_commit="$(git rev-parse --verify "refs/remotes/origin/${DEFAULT_BRANCH}^{commit}")"
+          if [[ "$tag_commit" != "$EVENT_SHA" ]]; then
+            printf 'tag target does not match the event commit: %s\n' "$REF_NAME" >&2
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$default_commit" "$tag_commit"; then
+            printf 'tag target is not descended from protected default branch: %s\n' "$DEFAULT_BRANCH" >&2
+            exit 1
+          fi
+
+      - name: Determine UTC refresh metadata
+        id: refresh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$EVENT_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'event SHA is not a full 40-character commit SHA\n' >&2
+            exit 1
+          fi
+          printf 'date=%s\n' "$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          if [[ "$EVENT_NAME" == schedule ]]; then
+            printf 'week=%s\n' "$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+          else
+            printf 'week=unrecorded\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@29109295f81e9208d7d86ff1c6c12d2833863392 # v3.6.0
+        with:
+          image: ${{ env.QEMU_IMAGE }}
+          platforms: arm64
+          cache-image: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          version: ${{ env.BUILDX_VERSION }}
+          driver-opts: |
+            image=${{ env.BUILDKIT_IMAGE }}
+          cache-binary: false
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@5e57cd118135c172c3672efd75eb46360885c0ef # v3.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata
+        id: meta
+        uses: docker/metadata-action@030e881283bb7a6894de51c315a6bfe6a94e05cf # v6.0.0
+        with:
+          images: ${{ matrix.image }}
+          tags: |
+            # Full commit SHA is the immutable baseline tag.
+            type=sha,prefix=sha-,format=long
+            # Scheduled runs refresh latest from the default branch as well as
+            # retaining the date-qualified full-SHA tag below.
+            type=raw,value=latest,enable=${{ github.event_name == 'schedule' || (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) }}
+            type=semver,pattern={{version}},enable=${{ github.event_name == 'push' && github.ref_type == 'tag' }}
+            type=raw,value=${{ github.sha }}-${{ steps.refresh.outputs.date }},enable=${{ github.event_name == 'schedule' }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/Friz-zy/agents-orchestrator
+            org.opencontainers.image.title=${{ matrix.image_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
+      # Build only to a unique run tag. All user-visible tags are added below
+      # from the resulting digest after collision checks; the build action can
+      # therefore never overwrite an existing SHA or date tag directly.
+      - name: Prepare guarded publication
+        id: prepare
+        env:
+          IMAGE: ${{ matrix.image }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          DATE: ${{ steps.refresh.outputs.date }}
+        run: |
+          set -euo pipefail
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+
+          lookup_digest() {
+            local ref="$1"
+            local manifest_file error_file status
+            manifest_file="$(mktemp "$tmpdir/manifest.XXXXXX")"
+            error_file="$(mktemp "$tmpdir/error.XXXXXX")"
+            if docker buildx imagetools inspect \
+              --format '{{json .Manifest}}' "$ref" \
+              >"$manifest_file" 2>"$error_file"; then
+              python3 - "$manifest_file" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          try:
+              manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+              digest = manifest["digest"]
+          except (KeyError, TypeError, ValueError) as exc:
+              raise SystemExit(f"registry returned an invalid manifest: {exc}")
+          if not isinstance(digest, str) or not digest.startswith("sha256:"):
+              raise SystemExit("registry returned a non-sha256 manifest digest")
+          print(digest)
+          PY
+              return 0
+            else
+              status=$?
+              if grep -Eqi 'manifest unknown|name unknown|not found|does not exist' "$error_file"; then
+                return 1
+              fi
+              printf 'cannot inspect registry reference %s (status %s)\n' "$ref" "$status" >&2
+              cat "$error_file" >&2
+              return 2
+            fi
+          }
+
+          sha_ref="${IMAGE}:sha-${EVENT_SHA}"
+          date_ref="${IMAGE}:${EVENT_SHA}-${DATE}"
+          sha_digest=""
+          date_digest=""
+
+          if sha_digest="$(lookup_digest "$sha_ref")"; then
+            :
+          else
+            status=$?
+            if [[ "$status" -ne 1 ]]; then
+              exit "$status"
+            fi
+          fi
+
+          if [[ "$EVENT_NAME" == schedule ]]; then
+            if date_digest="$(lookup_digest "$date_ref")"; then
+              :
+            else
+              status=$?
+              if [[ "$status" -ne 1 ]]; then
+                exit "$status"
+              fi
+            fi
+          fi
+
+          build="false"
+          build_reason="existing-sha"
+          source_digest="$sha_digest"
+          source_kind="sha"
+
+          if [[ "$EVENT_NAME" == schedule ]]; then
+            if [[ -n "$date_digest" ]]; then
+              # A scheduled refresh must use the same-day artifact if it
+              # already exists; never rebuild it under a different digest.
+              source_digest="$date_digest"
+              source_kind="date"
+              build_reason="existing-date"
+            else
+              build="true"
+              build_reason="new-date"
+              source_digest=""
+              source_kind="build"
+            fi
+          elif [[ -z "$sha_digest" ]]; then
+            build="true"
+            build_reason="new-sha"
+            source_digest=""
+            source_kind="build"
+          fi
+
+          if [[ "$build" == true ]]; then
+            temp_tag="${IMAGE}:ci-${EVENT_SHA}-${RUN_ID}-${RUN_ATTEMPT}"
+            printf 'build-tag=%s\n' "$temp_tag" >> "$GITHUB_OUTPUT"
+          elif [[ -z "$source_digest" ]]; then
+            printf 'no immutable source digest was found for %s\n' "$IMAGE" >&2
+            exit 1
+          fi
+          printf 'build=%s\n' "$build" >> "$GITHUB_OUTPUT"
+          printf 'reason=%s\n' "$build_reason" >> "$GITHUB_OUTPUT"
+          printf 'source-kind=%s\n' "$source_kind" >> "$GITHUB_OUTPUT"
+          printf 'source-digest=%s\n' "$source_digest" >> "$GITHUB_OUTPUT"
+
+      - name: Build all target platforms to a unique source tag
+        id: build
+        if: steps.prepare.outputs.build == 'true'
+        uses: docker/build-push-action@d08e5c354a6adb9ed34480a06d141179aa583294 # v7.0.0
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          platforms: ${{ env.TARGET_PLATFORMS }}
+          push: true
+          tags: ${{ steps.prepare.outputs.build-tag }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SANDBOX_REFRESH_WEEK=${{ steps.refresh.outputs.week }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # A scheduled refresh must not reuse package-install layers.  Normal
+          # trusted pushes retain the cache for faster immutable-SHA releases.
+          no-cache: ${{ github.event_name == 'schedule' }}
+          pull: ${{ github.event_name == 'schedule' }}
+          sbom: true
+          provenance: mode=max
+
+      - name: Resolve source digest
+        id: digest
+        env:
+          BUILT_DIGEST: ${{ steps.build.outputs.digest }}
+          EXISTING_DIGEST: ${{ steps.prepare.outputs.source-digest }}
+        run: |
+          set -euo pipefail
+          digest="${BUILT_DIGEST:-$EXISTING_DIGEST}"
+          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            printf 'source digest is missing or malformed\n' >&2
+            exit 1
+          fi
+          printf 'value=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+      # Re-check immediately before creating aliases. Existing immutable tags
+      # are retained; a different digest is never written over them. Semver
+      # tags are protected the same way, while latest is intentionally mutable
+      # and is serialized by the job concurrency group above.
+      - name: Publish guarded immutable tags and latest
+        env:
+          IMAGE: ${{ matrix.image }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_SHA: ${{ github.sha }}
+          DATE: ${{ steps.refresh.outputs.date }}
+          SOURCE_DIGEST: ${{ steps.digest.outputs.value }}
+          SOURCE_KIND: ${{ steps.prepare.outputs.source-kind }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -euo pipefail
+          tmpdir="$(mktemp -d)"
+          trap 'rm -rf "$tmpdir"' EXIT
+
+          lookup_digest() {
+            local ref="$1"
+            local manifest_file error_file status
+            manifest_file="$(mktemp "$tmpdir/manifest.XXXXXX")"
+            error_file="$(mktemp "$tmpdir/error.XXXXXX")"
+            if docker buildx imagetools inspect \
+              --format '{{json .Manifest}}' "$ref" \
+              >"$manifest_file" 2>"$error_file"; then
+              python3 - "$manifest_file" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          try:
+              manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+              digest = manifest["digest"]
+          except (KeyError, TypeError, ValueError) as exc:
+              raise SystemExit(f"registry returned an invalid manifest: {exc}")
+          if not isinstance(digest, str) or not digest.startswith("sha256:"):
+              raise SystemExit("registry returned a non-sha256 manifest digest")
+          print(digest)
+          PY
+              return 0
+            else
+              status=$?
+              if grep -Eqi 'manifest unknown|name unknown|not found|does not exist' "$error_file"; then
+                return 1
+              fi
+              printf 'cannot inspect registry reference %s (status %s)\n' "$ref" "$status" >&2
+              cat "$error_file" >&2
+              return 2
+            fi
+          }
+
+          sha_ref="${IMAGE}:sha-${EVENT_SHA}"
+          date_ref="${IMAGE}:${EVENT_SHA}-${DATE}"
+
+          ensure_immutable_alias() {
+            local ref="$1"
+            local allow_different="$2"
+            local current=""
+            if current="$(lookup_digest "$ref")"; then
+              if [[ "$current" == "$SOURCE_DIGEST" ]]; then
+                printf 'immutable tag already has source digest: %s\n' "$ref"
+                return 0
+              fi
+              if [[ "$allow_different" == true ]]; then
+                printf 'retaining existing immutable tag with a different digest: %s\n' "$ref"
+                return 0
+              fi
+              printf 'immutable tag collision refused: %s\n' "$ref" >&2
+              exit 1
+            else
+              local status=$?
+              if [[ "$status" -ne 1 ]]; then
+                exit "$status"
+              fi
+            fi
+
+            docker buildx imagetools create \
+              --progress=plain \
+              --tag "$ref" \
+              "${IMAGE}@${SOURCE_DIGEST}"
+            current="$(lookup_digest "$ref")" || {
+              printf 'new immutable tag cannot be inspected: %s\n' "$ref" >&2
+              exit 1
+            }
+            if [[ "$current" != "$SOURCE_DIGEST" ]]; then
+              printf 'immutable tag digest changed during publication: %s\n' "$ref" >&2
+              exit 1
+            fi
+          }
+
+          # Scheduled refreshes are allowed to retain the prior SHA tag while
+          # publishing a new date-qualified digest. No other immutable tag may
+          # point at a different source.
+          sha_allow_different=false
+          if [[ "$EVENT_NAME" == schedule && "$SOURCE_KIND" != sha ]]; then
+            sha_allow_different=true
+          fi
+          ensure_immutable_alias "$sha_ref" "$sha_allow_different"
+          if [[ "$EVENT_NAME" == schedule ]]; then
+            ensure_immutable_alias "$date_ref" false
+          fi
+
+          latest_ref=""
+          while IFS= read -r tag_ref; do
+            [[ -z "$tag_ref" ]] && continue
+            if [[ "$tag_ref" != "$IMAGE:"* ]]; then
+              printf 'metadata action emitted an unexpected image reference\n' >&2
+              exit 1
+            fi
+            if [[ "$tag_ref" == "$sha_ref" || "$tag_ref" == "$date_ref" ]]; then
+              continue
+            fi
+            tag_name="${tag_ref#${IMAGE}:}"
+            if [[ "$tag_name" == latest ]]; then
+              latest_ref="$tag_ref"
+            else
+              ensure_immutable_alias "$tag_ref" false
+            fi
+          done <<< "$TAGS"
+
+          if [[ -n "$latest_ref" ]]; then
+            current=""
+            if current="$(lookup_digest "$latest_ref")"; then
+              if [[ "$current" == "$SOURCE_DIGEST" ]]; then
+                printf 'latest already has source digest: %s\n' "$latest_ref"
+                exit 0
+              fi
+            else
+              status=$?
+              if [[ "$status" -ne 1 ]]; then
+                exit "$status"
+              fi
+            fi
+            docker buildx imagetools create \
+              --progress=plain \
+              --tag "$latest_ref" \
+              "${IMAGE}@${SOURCE_DIGEST}"
+            current="$(lookup_digest "$latest_ref")" || {
+              printf 'latest cannot be inspected after publication\n' >&2
+              exit 1
+            }
+            if [[ "$current" != "$SOURCE_DIGEST" ]]; then
+              printf 'latest digest verification failed\n' >&2
+              exit 1
+            fi
+          fi
+
+      - name: Write image digest artifact
+        env:
+          IMAGE: ${{ matrix.image }}
+          DIGEST: ${{ steps.digest.outputs.value }}
+          DIGEST_PATH: ${{ runner.temp }}/image-digests/${{ matrix.image_name }}.txt
+        run: |
+          set -euo pipefail
+          test -n "$DIGEST"
+          mkdir -p "$(dirname "$DIGEST_PATH")"
+          printf '%s@%s\n' "$IMAGE" "$DIGEST" > "$DIGEST_PATH"
+
+      - name: Upload image digest artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: image-digest-${{ matrix.image_name }}
+          path: ${{ runner.temp }}/image-digests/${{ matrix.image_name }}.txt
+          if-no-files-found: error
+          retention-days: 14
