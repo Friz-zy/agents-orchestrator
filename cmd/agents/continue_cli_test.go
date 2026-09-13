@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 )
 
 // TestCLIRunContinue covers ADR-013 end to end through the real binary: a
@@ -69,26 +71,14 @@ func TestCLIRunContinue(t *testing.T) {
 	runStdin(token+"\n", "vault", "put", "--data-dir", data, "--project", projectID, "--id", "tok")
 
 	configPath := filepath.Join(data, "config.yaml")
-	config, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config = append(config, []byte(`
-run:
-  default_profile: sh-current
-  profiles:
-    sh-current:
-      runner: shell
-      command: ["/bin/sh", "-c"]
-      mode: current_worktree
-    echo-data:
-      runner: shell
-      command: ["/bin/echo"]
-      mode: current_worktree
-`)...)
-	if err := os.WriteFile(configPath, config, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	rewriteTestConfig(t, configPath, func(cfg *v1.Config) {
+		cfg.Run.DefaultProfile = "sh-current"
+		cfg.Run.Profiles = map[string]v1.RunProfile{
+			"sh-current": {Runner: "shell", Command: []string{"/bin/sh", "-c"}, Mode: "current_worktree"},
+			"echo-data":  {Runner: "shell", Command: []string{"/bin/echo"}, Mode: "current_worktree"},
+		}
+		cfg.Runner.Type = "shell"
+	})
 
 	// Source session: prints a unique marker AND the injected secret.
 	const marker = "source-run-alpha-marker"

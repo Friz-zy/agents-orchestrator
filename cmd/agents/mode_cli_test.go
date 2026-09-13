@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 )
 
 // TestCLISessionStartCurrentWorktreeMode covers ADR-011 end to end through the
@@ -55,6 +57,7 @@ func TestCLISessionStartCurrentWorktreeMode(t *testing.T) {
 	}
 
 	run("init", "--data-dir", data)
+	rewriteTestConfig(t, filepath.Join(data, "config.yaml"), func(cfg *v1.Config) { cfg.Runner.Type = "shell" })
 	projectID := outputID(t, run("project", "register", "--data-dir", data,
 		"--name", "p", "--resource-type", "git_repo", "--resource-uri", repo), `project id:\s+(\S+)`)
 	taskID := outputID(t, run("task", "create", "--data-dir", data, "--project", projectID, "--title", "t"), `task id:\s+(\S+)`)

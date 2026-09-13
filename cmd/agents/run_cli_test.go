@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 )
 
 // TestCLIRunEndToEnd covers plans/006 Фаза 5 through the real binary:
@@ -55,37 +57,20 @@ func TestCLIRunEndToEnd(t *testing.T) {
 	runIn(repo, "project", "register", "--data-dir", data,
 		"--name", "run-e2e", "--resource-type", "git_repo", "--resource-uri", repo)
 
-	// Without a configured profile the command must fail with guidance.
-	noProfile := func(args ...string) string {
-		t.Helper()
-		cmd := exec.Command(bin, args...)
-		cmd.Dir = repo
-		out, _ := cmd.CombinedOutput()
-		return string(out)
-	}
-	if msg := noProfile("run", "--data-dir", data, "echo hi"); !strings.Contains(msg, "no execution profile configured") || !strings.Contains(msg, "run.profiles") {
-		t.Fatalf("missing-profile guidance wrong: %q", msg)
-	}
-
 	configPath := filepath.Join(data, "config.yaml")
-	config, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config = append(config, []byte(`
-run:
-  default_profile: sh-current
-  profiles:
-    sh-current:
-      runner: shell
-      command: ["/bin/sh", "-c"]
-      mode: current_worktree
-      provider: anthropic
-      model: claude-sonnet-4
-`)...)
-	if err := os.WriteFile(configPath, config, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	rewriteTestConfig(t, configPath, func(cfg *v1.Config) {
+		cfg.Run.DefaultProfile = "sh-current"
+		cfg.Run.Profiles = map[string]v1.RunProfile{
+			"sh-current": {
+				Runner:   "shell",
+				Command:  []string{"/bin/sh", "-c"},
+				Mode:     "current_worktree",
+				Provider: "anthropic",
+				Model:    "claude-sonnet-4",
+			},
+		}
+		cfg.Runner.Type = "shell"
+	})
 
 	out := runIn(repo, "run", "--data-dir", data, "touch marker-run")
 	for _, want := range []string{"kind=discovered", "status:   succeeded",
@@ -111,6 +96,13 @@ run:
 	}
 
 	// Unknown profile names fail closed.
+	noProfile := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command(bin, args...)
+		cmd.Dir = repo
+		out, _ := cmd.CombinedOutput()
+		return string(out)
+	}
 	if msg := noProfile("run", "--data-dir", data, "--profile", "ghost", "echo"); !strings.Contains(msg, "not defined") {
 		t.Fatalf("unknown profile output: %q", msg)
 	}

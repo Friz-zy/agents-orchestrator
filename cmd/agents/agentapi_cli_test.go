@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 )
 
 // writeFakeAgentAPI creates a fake `agentapi` binary: it echoes its argv and a
@@ -105,12 +107,15 @@ func TestCLIRunAgentAPIProfile(t *testing.T) {
 	script := writeFakeAgentAPI(t, fakeBinDir)
 	yamlConfig := strings.NewReplacer("__SCRIPT__", script).Replace(agentProfileYAML)
 	configPath := filepath.Join(data, "config.yaml")
-	config, err := os.ReadFile(configPath)
+	profileCfg, err := v1.DecodeYAMLStrict([]byte("version: 1\nnode:\n  operator: local\nrunner:\n  type: shell\n  timeout: 1h\n" + yamlConfig))
 	if err != nil {
 		t.Fatal(err)
 	}
-	config = append(config, []byte(yamlConfig)...)
-	if err := os.WriteFile(configPath, config, 0o600); err != nil {
+	updatedConfig, err := v1.MarshalYAML(profileCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, updatedConfig, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -130,7 +135,18 @@ func TestCLIRunAgentAPIProfile(t *testing.T) {
 
 	sessionID := outputID(t, out, `session id:\s+(\S+)`)
 	logs := run("session", "logs", "--data-dir", data, "--id", sessionID)
-	if !strings.Contains(logs, "fake-agentapi argv:") || !strings.Contains(logs, "--type custom") {
+	logFields := strings.Fields(regexp.MustCompile(`(?:\r?\n)?offset=\d+ stream=\S+ `).ReplaceAllString(logs, ""))
+	wantArgv := []string{"fake-agentapi", "argv:", "--type", "custom", "--", script, "quick-exit", "hello-from-fake-agent"}
+	wantIndex := 0
+	for _, field := range logFields {
+		if field == wantArgv[wantIndex] {
+			wantIndex++
+			if wantIndex == len(wantArgv) {
+				break
+			}
+		}
+	}
+	if wantIndex != len(wantArgv) {
 		t.Fatalf("logs missing composed argv echo:\n%s", logs)
 	}
 	if strings.Contains(logs, token) || !strings.Contains(logs, "[REDACTED]") {

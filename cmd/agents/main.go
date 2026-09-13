@@ -38,7 +38,8 @@ Usage:
  	agents artifact list              list collected redacted artifact metadata
  	agents vault put|rotate           store/rotate a project secret (value on stdin)
  	agents vault list                 list a project's secret references
- 	agents run                        fast-run: resolve cwd to a project and launch (plans/006)
+  agents run <request>              fast-run: resolve canonical cwd (Git or non-Git) and launch
+                                    the configured profile/worktree flow (plans/006)
  	agents proxy providers            provider registry credential states (no secrets)
  	agents proxy keys issue|list|revoke
  	agents proxy usage                recent gateway usage records (admin view)

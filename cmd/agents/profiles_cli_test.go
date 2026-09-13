@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 )
 
 // TestCLIRunPerProfileRunners covers ADR-014 through the real binary with a
@@ -71,26 +73,14 @@ func TestCLIRunPerProfileRunners(t *testing.T) {
 		"--name", "p", "--resource-type", "git_repo", "--resource-uri", repo), `project id:\s+(\S+)`)
 
 	configPath := filepath.Join(data, "config.yaml")
-	config, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config = append(config, []byte(`
-run:
-  profiles:
-    sh-current:
-      runner: shell
-      command: ["/bin/echo"]
-      mode: current_worktree
-    tmux-watch:
-      runner: tmux
-      command: ["/bin/sh", "-c", "sleep 60"]
-      interactive: true
-      mode: current_worktree
-`)...)
-	if err := os.WriteFile(configPath, config, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	rewriteTestConfig(t, configPath, func(cfg *v1.Config) {
+		cfg.Run.DefaultProfile = ""
+		cfg.Run.Profiles = map[string]v1.RunProfile{
+			"sh-current": {Runner: "shell", Command: []string{"/bin/echo"}, Mode: "current_worktree"},
+			"tmux-watch": {Runner: "tmux", Command: []string{"/bin/sh", "-c", "sleep 60"}, Interactive: true, Mode: "current_worktree"},
+		}
+		cfg.Runner.Type = "shell"
+	})
 
 	// Explicit shell profile while the node default is also shell: synchronous.
 	out := runOK(repo, "run", "--data-dir", data, "--profile", "sh-current", "sync-arg")

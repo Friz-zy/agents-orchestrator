@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/rzv/agents-orchestrator/internal/adapters/vault"
+	"github.com/rzv/agents-orchestrator/internal/config/v1"
 	"github.com/rzv/agents-orchestrator/internal/domain"
 )
 
@@ -54,6 +55,7 @@ func TestCLIStartAndReadLogsFlow(t *testing.T) {
 	git("add", "README")
 	git("commit", "-m", "initial")
 	run("init", "--data-dir", data)
+	rewriteTestConfig(t, filepath.Join(data, "config.yaml"), func(cfg *v1.Config) { cfg.Runner.Type = "shell" })
 	projectOut := run("project", "register", "--data-dir", data, "--name", "p", "--resource-type", "git_repo", "--resource-uri", repo)
 	projectID := outputID(t, projectOut, `project id:\s+(\S+)`)
 	taskOut := run("task", "create", "--data-dir", data, "--project", projectID, "--title", "task")
@@ -112,6 +114,7 @@ func TestCLIStartRedactsSecretLogsAndErrors(t *testing.T) {
 	git("add", "README")
 	git("commit", "-m", "initial")
 	run("init", "--data-dir", data)
+	rewriteTestConfig(t, filepath.Join(data, "config.yaml"), func(cfg *v1.Config) { cfg.Runner.Type = "shell" })
 	projectID := outputID(t, run("project", "register", "--data-dir", data, "--name", "p", "--resource-type", "git_repo", "--resource-uri", repo), `project id:\s+(\S+)`)
 	taskID := outputID(t, run("task", "create", "--data-dir", data, "--project", projectID, "--title", "task"), `task id:\s+(\S+)`)
 	secret := []byte("cli-test-secret")
@@ -170,14 +173,10 @@ func TestCLIApprovalGatePreventsSpawnUntilApproved(t *testing.T) {
 		t.Fatalf("agents init: %v: %s", err, out)
 	}
 	configPath := filepath.Join(data, "config.yaml")
-	config, err := os.ReadFile(configPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config = append(config, []byte("\npolicy:\n  approval_required: true\n")...)
-	if err := os.WriteFile(configPath, config, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	rewriteTestConfig(t, configPath, func(cfg *v1.Config) {
+		cfg.Runner.Type = "shell"
+		cfg.Policy.ApprovalRequired = true
+	})
 
 	run := func(args ...string) string {
 		t.Helper()

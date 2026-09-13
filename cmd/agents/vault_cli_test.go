@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	configv1 "github.com/rzv/agents-orchestrator/internal/config/v1"
 )
 
 // TestCLIVaultCommandsEndToEnd covers PRD P1-1 through the real binary:
@@ -65,6 +67,7 @@ func TestCLIVaultCommandsEndToEnd(t *testing.T) {
 	)
 
 	run("init", "--data-dir", data)
+	rewriteTestConfig(t, filepath.Join(data, "config.yaml"), func(cfg *configv1.Config) { cfg.Runner.Type = "shell" })
 	projectID := outputID(t, run("project", "register", "--data-dir", data,
 		"--name", "p", "--resource-type", "git_repo", "--resource-uri", repo), `project id:\s+(\S+)`)
 

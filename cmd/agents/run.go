@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"sort"
+	"path/filepath"
 	"strings"
 
 	"github.com/rzv/agents-orchestrator/internal/application"
@@ -54,18 +54,26 @@ func runRun(args []string, dataDir string) {
 	if resolvedRunnerType == "" {
 		resolvedRunnerType = cfg.Runner.Type
 	}
-	if resolvedRunnerType != "shell" && resolvedRunnerType != "tmux" {
+	if resolvedRunnerType != "shell" && resolvedRunnerType != "tmux" && resolvedRunnerType != "container" {
 		fatal("run: resolved runner %q is not available on this node", resolvedRunnerType)
 	}
 	if profile.AgentType != "" && resolvedRunnerType != "shell" {
 		fatal("run: agent profiles require the shell runner; agentapi owns its own PTY")
 	}
 	mode := canonicalExecutionMode(mustFlagOrEmpty(fs, "mode"))
+	modeExplicit := mode != ""
 	if fs.values["isolated"] == "true" && mode == "" {
 		mode = string(domain.ExecutionModeIsolated)
+		modeExplicit = true
 	}
 	if mode == "" {
 		mode = canonicalExecutionMode(profile.Mode)
+		if mode != "" {
+			// A profile's mode is an operator-authored explicit choice. This is
+			// important for non-Git cwd handling: it must never silently fall
+			// back to current-directory execution.
+			modeExplicit = true
+		}
 	}
 	if profile.Interactive && mode == string(domain.ExecutionModeIsolated) {
 		// Interactive tmux sessions keep their pane; isolated worktrees are
@@ -85,16 +93,7 @@ func runRun(args []string, dataDir string) {
 		fatal("run: interactive profiles require the tmux runner")
 	}
 
-	var toolMetadata map[string]string
-	if profile.Provider != "" || profile.Model != "" {
-		toolMetadata = map[string]string{}
-		if profile.Provider != "" {
-			toolMetadata[domain.ToolMetadataProvider] = profile.Provider
-		}
-		if profile.Model != "" {
-			toolMetadata[domain.ToolMetadataModel] = profile.Model
-		}
-	}
+	toolMetadata := application.RunProfileToolMetadataForRunner(profileName, profile, domain.RunnerType(resolvedRunnerType))
 	argv := append(append([]string(nil), profile.Command...), request)
 	var agentAPIPort int
 	if profile.AgentType != "" {
@@ -104,13 +103,11 @@ func runRun(args []string, dataDir string) {
 			fatal("run: %v", err)
 		}
 		argv = composed
-		toolMetadata = application.AgentAPIToolMetadata(profile.AgentAPIVersion, profile.AgentType, agentAPIPort)
-		if profile.Provider != "" {
-			toolMetadata[domain.ToolMetadataProvider] = profile.Provider
+		agentMetadata := application.AgentAPIToolMetadata(profile.AgentAPIVersion, profile.AgentType, agentAPIPort)
+		for key, value := range toolMetadata {
+			agentMetadata[key] = value
 		}
-		if profile.Model != "" {
-			toolMetadata[domain.ToolMetadataModel] = profile.Model
-		}
+		toolMetadata = agentMetadata
 	}
 
 	resolved, err := p1.Run.Resolve(context.Background(), application.FastRunInput{
@@ -122,6 +119,7 @@ func runRun(args []string, dataDir string) {
 		ProfileProvider: profile.Provider,
 		ProfileModel:    profile.Model,
 		Mode:            mode,
+		ModeExplicit:    modeExplicit,
 		Actor:           actor,
 	})
 	if err != nil {
@@ -156,15 +154,17 @@ func runRun(args []string, dataDir string) {
 		Actor:         actorOrLocal(actor),
 		Argv:          argv,
 		Secrets:       secretBindings(secretsFlag),
-		ExecutionMode: mode,
+		ExecutionMode: resolved.Mode,
 		RunnerType:    resolvedRunnerType,
+		Profile:       profileName,
+		ResourceRef:   resolved.ResourceRef,
 		ToolMetadata:  toolMetadata,
 	})
 	if err != nil {
 		fatal("%v", err)
 	}
 
-	resolvedLine := fmt.Sprintf("run resolved: kind=%s project=%s task=%s profile=%s", resolved.DiscoveryKind, resolved.Project.ID, resolved.Task.ID, profileName)
+	resolvedLine := fmt.Sprintf("run resolved: kind=%s workspace=%s mode=%s project=%s task=%s profile=%s", resolved.DiscoveryKind, resolved.WorkspaceKind, resolved.Mode, resolved.Project.ID, resolved.Task.ID, profileName)
 	if profile.Provider != "" {
 		resolvedLine += " provider=" + profile.Provider
 	}
@@ -216,11 +216,32 @@ func freeLoopbackPort() int {
 
 // mustWorkingDir returns the process working directory for discovery.
 func mustWorkingDir() string {
-	dir, err := os.Getwd()
+	dir, err := currentWorkingDir()
 	if err != nil {
 		fatal("run: resolve working directory: %v", err)
 	}
 	return dir
+}
+
+// currentWorkingDir reads the kernel process cwd instead of trusting PWD, then
+// resolves symlinks so project discovery persists the physical canonical path.
+func currentWorkingDir() (string, error) {
+	dir, err := os.Readlink("/proc/self/cwd")
+	if err != nil {
+		return "", fmt.Errorf("kernel working directory is unavailable")
+	}
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return "", fmt.Errorf("working directory is not canonical")
+	}
+	resolved, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", fmt.Errorf("working directory cannot be resolved")
+	}
+	resolved = filepath.Clean(resolved)
+	if !filepath.IsAbs(resolved) {
+		return "", fmt.Errorf("working directory is not absolute")
+	}
+	return resolved, nil
 }
 
 // loadConfig re-reads the validated config for fast-run profile resolution.
@@ -242,36 +263,11 @@ func loadConfig(container *bootstrap.Container) (v1.Config, error) {
 // one exists (ROADMAP Fast Run step 7: default agents run to an interactive-
 // capable adapter). Ambiguity fails closed with the candidate list.
 func resolveProfile(cfg v1.Config, explicit string) (string, v1.RunProfile, error) {
-	name := strings.TrimSpace(explicit)
-	if name == "" {
-		name = strings.TrimSpace(cfg.Run.DefaultProfile)
+	resolved, err := application.ResolveRunProfile(cfg, explicit)
+	if err != nil {
+		return "", v1.RunProfile{}, err
 	}
-	if name == "" {
-		var candidates []string
-		for candidate, profile := range cfg.Run.Profiles {
-			runner := profile.Runner
-			if runner == "" {
-				runner = cfg.Runner.Type
-			}
-			if profile.Interactive && runner == "tmux" {
-				candidates = append(candidates, candidate)
-			}
-		}
-		if len(candidates) == 1 {
-			name = candidates[0]
-		} else if len(cfg.Run.Profiles) > 0 {
-			sort.Strings(candidates)
-			return "", v1.RunProfile{}, fmt.Errorf("run: pass --profile or set run.default_profile; interactive-capable profiles: %v", candidates)
-		}
-	}
-	if name == "" {
-		return "", v1.RunProfile{}, fmt.Errorf("run: no execution profile configured; add run.profiles and run.default_profile to config.yaml or pass --profile")
-	}
-	profile, ok := cfg.Run.Profiles[name]
-	if !ok {
-		return "", v1.RunProfile{}, fmt.Errorf("run: profile %q is not defined in config.yaml", name)
-	}
-	return name, profile, nil
+	return resolved.Name, resolved.Profile, nil
 }
 
 // splitRunArgs separates known flags from the positional request. The request
