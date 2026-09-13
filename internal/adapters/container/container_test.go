@@ -17,26 +17,35 @@ func TestNewValidation(t *testing.T) {
 	for _, bad := range []struct{ binary, image string }{
 		{"nerdctl", "alpine"},
 		{"docker", "alpine;rm -rf"},
-		{"docker", ""}, // image is mandatory for the container runner
+		{"docker", "../escape"},
+		{"docker", "alpine:3.20"}, // mutable image identity is not allowed
+		{"docker", ""},            // image is mandatory for the container runner
 	} {
 		if _, err := New(bad.binary, bad.image, ""); err == nil {
 			t.Fatalf("New(%q,%q) accepted", bad.binary, bad.image)
 		}
 	}
-	r, err := New("podman", "alpine:3.20", "")
+	r, err := New("podman", "alpine:3.20@sha256:1111111111111111111111111111111111111111111111111111111111111111", "")
 	if err != nil || r.Type() != domain.RunnerTypeContainer {
 		t.Fatalf("New defaults: %v", err)
 	}
 }
 
 func TestBuildRunArgsShape(t *testing.T) {
-	r, err := New("docker", "alpine:3.20@sha256:abcdef0123456789", "/workspace")
+	r, err := New("docker", "alpine:3.20@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789", "/workspace")
 	if err != nil {
 		t.Fatal(err)
 	}
 	args := r.buildRunArgs("agents-sess_x", "/tmp/env", "/host/dir", []string{"/bin/echo", "hi"})
-	want := []string{"run", "--rm", "--name", "agents-sess_x", "--env-file", "/tmp/env",
-		"--workdir", "/workspace", "-v", "/host/dir:/workspace", "alpine:3.20@sha256:abcdef0123456789",
+	want := []string{"run", "--rm", "--init", "--read-only", "--cap-drop=ALL", "--security-opt", "no-new-privileges:true",
+		"--network", "bridge", "--user", "1000:1000", "--userns", "host",
+		"--publish", "127.0.0.1:3284:3284", "--pids-limit", "512", "--memory", "4g", "--cpus", "2",
+		"--shm-size", "64m", "--ulimit", "nofile=4096:4096",
+		"--tmpfs", "/tmp:rw,nosuid,nodev,noexec,size=512m,mode=1777",
+		"--tmpfs", "/run/user/1000:rw,nosuid,nodev,noexec,size=64m,mode=0700",
+		"--mount", "type=volume,source=podman-storage,target=/home/podman/.local/share/containers",
+		"--name", "agents-sess_x", "--env-file", "/tmp/env",
+		"--workdir", "/workspace", "--mount", "type=bind,source=/host/dir,target=/workspace", "alpine:3.20@sha256:abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
 		"/bin/echo", "hi"}
 	if len(args) != len(want) {
 		t.Fatalf("args = %v", args)
@@ -45,6 +54,164 @@ func TestBuildRunArgsShape(t *testing.T) {
 		if args[i] != want[i] {
 			t.Fatalf("args[%d] = %q, want %q", i, args[i], want[i])
 		}
+	}
+}
+
+func TestBuildRunArgsRejectsHostNetworkPortPublication(t *testing.T) {
+	r, err := New("podman", "alpine:3.20@sha256:1111111111111111111111111111111111111111111111111111111111111111", "", RuntimeOptions{NetworkMode: "host", AllowHostNetwork: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(r.buildRunArgs("agents-sess_x", "/tmp/env", "/host/dir", []string{"true"}), " "); strings.Contains(got, "--publish") {
+		t.Fatalf("default argument shape unexpectedly contains a host-network fallback: %s", got)
+	}
+}
+
+func TestHostNetworkRequiresMatchingAgentAPIPorts(t *testing.T) {
+	image := "sandbox@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	if _, err := New("podman", image, "", RuntimeOptions{
+		NetworkMode:      "host",
+		AllowHostNetwork: true,
+		AgentAPIPort:     3284,
+		AgentAPIHostPort: 43284,
+	}); err == nil || !strings.Contains(err.Error(), "must match") {
+		t.Fatalf("host port mismatch was accepted: %v", err)
+	}
+	if _, err := New("podman", image, "", RuntimeOptions{
+		NetworkMode:      "host",
+		AllowHostNetwork: true,
+		AgentAPIPort:     3284,
+		AgentAPIHostPort: 3284,
+	}); err != nil {
+		t.Fatalf("matching host ports were rejected: %v", err)
+	}
+}
+
+func TestBuildRunArgsMatchesComposeMountAndAgentAPIPortContract(t *testing.T) {
+	configDir := t.TempDir()
+	r, err := New("docker", "sandbox@sha256:1111111111111111111111111111111111111111111111111111111111111111", "", RuntimeOptions{ConfigDir: configDir, AgentAPIPort: 3284, AgentAPIHostPort: 43284})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := strings.Join(r.buildRunArgs("agents-sess_contract", "/tmp/env", "/host/workspace", []string{"opencode", "run"}), " ")
+	for _, want := range []string{
+		"type=bind,source=/host/workspace,target=/workspace",
+		"type=bind,source=" + configDir + ",target=/sandbox/config,readonly",
+		"type=volume,source=podman-storage,target=/home/podman/.local/share/containers",
+		"127.0.0.1:43284:3284",
+	} {
+		if !strings.Contains(args, want) {
+			t.Fatalf("engine args missing %q: %s", want, args)
+		}
+	}
+}
+
+func TestEnvironmentPairsProtectComposeContract(t *testing.T) {
+	r, err := New("docker", "sandbox@sha256:1111111111111111111111111111111111111111111111111111111111111111", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pairs, err := r.environmentPairs([]string{"LANG=C"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(pairs, "\n")
+	for _, want := range []string{"AGENTAPI_PORT=3284", "AGENT_CONFIG_DIR=/sandbox/config", "SANDBOX_PROTOCOL=coder-agentapi", "SANDBOX_NETWORK_MODE=bridge"} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("environment contract missing %q: %s", want, joined)
+		}
+	}
+	if _, err := r.environmentPairs([]string{"AGENTAPI_PORT=9999"}); err == nil {
+		t.Fatal("reserved AgentAPI environment override was accepted")
+	}
+}
+
+func TestEnvironmentPairsProtectSandboxPolicyContract(t *testing.T) {
+	r, err := New("docker", "sandbox@sha256:1111111111111111111111111111111111111111111111111111111111111111", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{
+		"SANDBOX_AGENT_ALLOWLIST",
+		"SANDBOX_CLI_ALLOWLIST",
+		"SANDBOX_WORKSPACE",
+		"SANDBOX_MAX_RUNTIME_SECONDS",
+		"SANDBOX_READY_TIMEOUT_SECONDS",
+		"SANDBOX_WORKSPACE_MAX_BYTES",
+		"SANDBOX_STORAGE_MAX_BYTES",
+		"SANDBOX_FILE_SIZE_LIMIT_BYTES",
+		"CONTAINERS_RUNROOT",
+		"CONTAINERS_GRAPHROOT",
+	} {
+		if _, err := r.environmentPairs([]string{name + "=override"}); err == nil {
+			t.Fatalf("sandbox policy environment override %q was accepted", name)
+		}
+	}
+}
+
+func TestEnvironmentPairsPassHostNetworkApprovalOnlyForExplicitHostMode(t *testing.T) {
+	bridge, err := New("docker", "sandbox@sha256:1111111111111111111111111111111111111111111111111111111111111111", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridgeEnv, err := bridge.environmentPairs(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(bridgeEnv, "\n"), "SANDBOX_ALLOW_HOST_NETWORK=") {
+		t.Fatalf("bridge mode passed host-network approval: %v", bridgeEnv)
+	}
+
+	host, err := New("podman", "sandbox@sha256:1111111111111111111111111111111111111111111111111111111111111111", "", RuntimeOptions{
+		NetworkMode:      "host",
+		AllowHostNetwork: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hostEnv, err := host.environmentPairs(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(hostEnv, "\n"), "SANDBOX_ALLOW_HOST_NETWORK=1") {
+		t.Fatalf("host mode omitted explicit host-network approval: %v", hostEnv)
+	}
+}
+
+func TestEngineCommandsUseMinimalEnvironment(t *testing.T) {
+	r, err := New("docker", "sandbox@sha256:1111111111111111111111111111111111111111111111111111111111111111", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := strings.Join(r.engineCommand(context.Background(), "version").Env, "\n")
+	for _, forbidden := range []string{"DOCKER_HOST=", "CONTAINER_HOST=", "SSH_AUTH_SOCK="} {
+		if strings.Contains(env, forbidden) {
+			t.Fatalf("engine environment inherited %q: %s", forbidden, env)
+		}
+	}
+}
+
+func TestRunRejectsNonCanonicalWorkingDirectoryBeforeEngineInvocation(t *testing.T) {
+	r, err := New("docker", "alpine:3.20@sha256:1111111111111111111111111111111111111111111111111111111111111111", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"relative", "/tmp/../tmp", "/tmp/missing-agents-container-dir"} {
+		if _, err := r.Run(context.Background(), ports.RunRequest{SessionID: "sess_path", Argv: []string{"true"}, Dir: dir, Timeout: time.Second}); err == nil {
+			t.Fatalf("non-canonical/nonexistent dir %q accepted", dir)
+		}
+	}
+}
+
+func TestRunRejectsUnboundedTimeoutBeforeEngineInvocation(t *testing.T) {
+	r, err := New("docker", "alpine:3.20@sha256:1111111111111111111111111111111111111111111111111111111111111111", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Run(context.Background(), ports.RunRequest{
+		SessionID: "sess_timeout", Argv: []string{"true"}, Dir: t.TempDir(), Timeout: 25 * time.Hour,
+	}); err == nil || !strings.Contains(err.Error(), "24h") {
+		t.Fatalf("unbounded timeout was accepted: %v", err)
 	}
 }
 
@@ -95,7 +262,7 @@ func canCreateContainers(t *testing.T, binary, image string) {
 // local engine: attached run streams logs and propagates the exit code,
 // cancellation stops the container by name, and inspect reflects state.
 func TestRunCancelIsRunningAgainstRealDaemon(t *testing.T) {
-	const image = "alpine:3.20"
+	const image = "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
 	const binary = "docker"
 	if !daemonAvailable(t, binary) {
 		t.Skip("no reachable container engine")
@@ -170,7 +337,7 @@ func TestRunCancelIsRunningAgainstRealDaemon(t *testing.T) {
 // TestRunWithHostDirectoryMounted proves the single-bind-mount contract: the
 // host session directory is visible at the mount target inside the container.
 func TestRunWithHostDirectoryMounted(t *testing.T) {
-	const binary, image = "docker", "alpine:3.20"
+	const binary, image = "docker", "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc"
 	if !daemonAvailable(t, binary) {
 		t.Skip("no reachable container engine")
 	}
