@@ -1,0 +1,122 @@
+# The agents service is the control plane and the only Compose container.  Its
+# image contains Podman, so the existing container runner starts each helper
+# sandbox as a nested rootless container instead of using a Compose sidecar.
+#
+# Keep the outer service on bridge networking.  The runner's validated
+# container.network_mode/allow_host_network settings are the explicit host
+# fallback for a nested helper; no second Compose service is needed for it.
+
+services:
+  agents:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # Do not inherit a command from the Podman base image; the entrypoint turns
+    # this into `agents serve ... --data-dir /data` for the daemon.
+    command: ["serve", "--addr", "${AGENTS_ADDR:-0.0.0.0}:${PORT:-8080}"]
+    ports:
+      # Control-plane daemon.
+      - "127.0.0.1:${HOST_PORT:-8080}:${PORT:-8080}"
+      # The runner publishes the nested helper on AGENTAPI_HOST_PORT inside
+      # this service.  The outer target must therefore be that host port; the
+      # nested container's AGENTAPI_PORT is not the outer target when they
+      # differ.
+      - "127.0.0.1:${AGENTAPI_HOST_PORT:-3284}:${AGENTAPI_HOST_PORT:-3284}"
+    network_mode: bridge
+    volumes:
+      # The daemon-visible workspace is the only ordinary host bind mount.
+      - type: bind
+        source: ${WORKSPACE:-.}
+        target: /workspace
+        read_only: false
+        bind:
+          create_host_path: true
+          selinux: Z
+      # Agent configuration is separate and read-only.  Bootstrap resolves an
+      # omitted runner.container.config_dir to /data/sandbox-config; mounting
+      # SANDBOX_CONFIG_DIR at that exact path makes the same source available
+      # to the nested runner, which remaps it to /sandbox/config.
+      - type: bind
+        source: ${SANDBOX_CONFIG_DIR:-./sandbox-config}
+        target: /data/sandbox-config
+        read_only: true
+        bind:
+          create_host_path: true
+          selinux: Z
+      # Persistent control-plane state and nested Podman graphroot.
+      - type: volume
+        source: agents-data
+        target: /data
+      - type: volume
+        source: podman-storage
+        target: /home/podman/.local/share/containers
+    environment:
+      HOME: /home/podman
+      XDG_CONFIG_HOME: /sandbox/config
+      XDG_CACHE_HOME: /tmp/agent-cache
+      XDG_DATA_HOME: /tmp/agent-data
+      XDG_STATE_HOME: /tmp/agent-state
+      XDG_RUNTIME_DIR: /tmp/agent-runtime
+
+      # Control-plane daemon contract.
+      PORT: "${PORT:-8080}"
+      AGENTS_ADDR: "${AGENTS_ADDR:-0.0.0.0}"
+      AGENTS_DATA_DIR: /data
+
+      # AgentAPI values mirror the container runner contract.  The Go runner
+      # remains authoritative for nested launches and passes these values to
+      # helper containers through its temporary env file.
+      AGENTAPI_PORT: "${AGENTAPI_PORT:-3284}"
+      AGENTAPI_HOST_PORT: "${AGENTAPI_HOST_PORT:-3284}"
+      AGENTAPI_ALLOWED_HOSTS: "localhost,127.0.0.1,[::1]"
+      AGENTAPI_ALLOWED_ORIGINS: "http://localhost:${AGENTAPI_HOST_PORT:-3284},http://127.0.0.1:${AGENTAPI_HOST_PORT:-3284}"
+      AGENT_CONFIG_DIR: /sandbox/config
+
+      # Keep the outer image in daemon mode.  These sandbox settings document
+      # the direct-entrypoint contract; host fallback is opt-in only and is
+      # independently validated by the Go runner.
+      SANDBOX_RUNTIME: "0"
+      SANDBOX_MAX_RUNTIME_SECONDS: "${SANDBOX_MAX_RUNTIME_SECONDS:-86400}"
+      SANDBOX_SETUP_HOOK: "${SANDBOX_SETUP_HOOK:-worktree-first}"
+      SANDBOX_ALLOW_NON_GIT: "${SANDBOX_ALLOW_NON_GIT:-1}"
+      SANDBOX_WORKSPACE_MAX_BYTES: "${SANDBOX_WORKSPACE_MAX_BYTES:-8589934592}"
+      SANDBOX_STORAGE_MAX_BYTES: "${SANDBOX_STORAGE_MAX_BYTES:-8589934592}"
+      SANDBOX_FILE_SIZE_LIMIT_BYTES: "${SANDBOX_FILE_SIZE_LIMIT_BYTES:-8589934592}"
+      SANDBOX_PROTOCOL: coder-agentapi
+      SANDBOX_NETWORK_MODE: "${SANDBOX_NETWORK_MODE:-bridge}"
+      SANDBOX_ALLOW_HOST_NETWORK: "${SANDBOX_ALLOW_HOST_NETWORK:-0}"
+    user: "1000:1000"
+    userns_mode: "${SANDBOX_USERNS_MODE:-host}"
+    working_dir: /workspace
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,size=${SANDBOX_TMP_SIZE:-512m},mode=1777
+      - /run/user/1000:rw,nosuid,nodev,noexec,size=${SANDBOX_RUNTIME_TMP_SIZE:-64m},mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${SANDBOX_PIDS_LIMIT:-512}
+    mem_limit: ${SANDBOX_MEMORY_LIMIT:-4g}
+    cpus: "${SANDBOX_CPUS:-2.0}"
+    shm_size: ${SANDBOX_SHM_SIZE:-64m}
+    ulimits:
+      nofile:
+        soft: 4096
+        hard: 4096
+    stop_grace_period: 10s
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "test \"$(podman info --format '{{.Host.Security.Rootless}}' 2>/dev/null)\" = true"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  agents-data:
+  # Persistent only for nested Podman layers.  The entrypoint applies a
+  # current-usage budget; a named volume is an operator-visible ceiling, not a
+  # VM-grade jail or a host runtime socket.
+  podman-storage:

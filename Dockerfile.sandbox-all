@@ -1,0 +1,573 @@
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+# The base is a multi-architecture immutable Podman image. The resulting image
+# is a helper runtime, not a VM-grade jail; the outer container runtime remains
+# part of the trust boundary.
+FROM quay.io/podman/stable:v5.7.1-immutable@sha256:2c5155a0516a5fa5ae8ee277514c7d3e96dcdfc6b7ed7a41506ea185733767be AS sandbox
+
+ARG TARGETARCH
+ARG SANDBOX_REFRESH_WEEK=unrecorded
+
+USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ENV LANG=en_US.UTF-8 \
+    LC_ALL=en_US.UTF-8 \
+    HOME=/home/podman \
+    XDG_CONFIG_HOME=/sandbox/config \
+    XDG_CACHE_HOME=/tmp/agent-cache \
+    XDG_DATA_HOME=/tmp/agent-data \
+    XDG_STATE_HOME=/tmp/agent-state \
+    XDG_RUNTIME_DIR=/tmp/agent-runtime \
+    TMPDIR=/tmp \
+    PATH=/home/podman/.local/bin:/home/podman/.cursor/bin:/opt/dotnet:/opt/gradle/bin:/usr/local/bin:/usr/bin:/bin \
+    UV_TOOL_DIR=/opt/uv-tools \
+    UV_TOOL_BIN_DIR=/usr/local/bin \
+    UV_EXCLUDE_NEWER=P7D \
+    UV_NO_BUILD=true \
+    npm_config_min_release_age=7 \
+    npm_config_audit=true \
+    npm_config_fund=false \
+    npm_config_ignore_scripts=true \
+    npm_config_update_notifier=false \
+    PIP_DISABLE_PIP_VERSION_CHECK=true \
+    PIP_NO_CACHE_DIR=true \
+    PIP_ONLY_BINARY=:all: \
+    BUNDLE_DISABLE_SHARED_GEMS=true \
+    BUNDLE_PATH=/tmp/bundle \
+    GEM_HOME=/tmp/gem \
+    GRADLE_USER_HOME=/tmp/gradle-home \
+    MAVEN_CONFIG=/tmp/maven \
+    COMPOSER_CACHE_DIR=/tmp/composer-cache \
+    CONTAINERS_CONF=/etc/containers/containers.conf \
+    CONTAINERS_STORAGE_CONF=/etc/containers/storage.conf \
+    CONTAINERS_REGISTRIES_CONF=/etc/containers/registries.conf \
+    CONTAINERS_RUNROOT=/tmp/podman-runroot \
+    CONTAINERS_GRAPHROOT=/home/podman/.local/share/containers/storage \
+     SANDBOX_RUNTIME=1 \
+     SANDBOX_MAX_RUNTIME_SECONDS=86400 \
+     SANDBOX_READY_TIMEOUT_SECONDS=30 \
+     SANDBOX_AGENT_ALLOWLIST="opencode opencode-ai kilo kilocode codex gemini aider copilot amp qwen qwen-code cline cn continue kimi kimi-code crush droid openhands" \
+    SANDBOX_CLI_ALLOWLIST="opencode kilo codex gemini aider copilot amp qwen cline cn kimi crush droid openhands agentapi podman docker git bash sh" \
+    SANDBOX_WORKSPACE_MAX_BYTES=8589934592 \
+    SANDBOX_STORAGE_MAX_BYTES=8589934592 \
+    SANDBOX_FILE_SIZE_LIMIT_BYTES=8589934592
+
+# Keep native package-manager defaults conservative.  npm and uv receive the
+# seven-day publication-age gate through ENV above; the other managers used by
+# this image are configured to avoid implicit builds, shared caches, weak
+# dependencies, or unsigned package metadata where their native controls exist.
+RUN install -d -m 0755 /etc/dnf/dnf.conf.d /etc/cargo \
+    && cat > /etc/dnf/dnf.conf.d/90-sandbox.conf <<'EOF'
+[main]
+install_weak_deps=False
+gpgcheck=1
+repo_gpgcheck=1
+localpkg_gpgcheck=1
+clean_requirements_on_remove=True
+keepcache=False
+EOF
+RUN cat > /etc/pip.conf <<'EOF'
+[global]
+disable-pip-version-check = true
+no-cache-dir = true
+only-binary = :all:
+EOF
+RUN cat > /etc/cargo/config.toml <<'EOF'
+[net]
+git-fetch-with-cli = false
+retry = 2
+
+[registries.crates-io]
+protocol = "sparse"
+EOF
+RUN cat > /etc/gemrc <<'EOF'
+gem: --no-document
+EOF
+
+# Fedora/dnf does not expose a universal registry publication-age control.  The
+# weekly gate therefore checks only managers with authoritative age controls
+# (uv/npm here); dnf remains outside that age gate.  Dnf's latest repository
+# resolution is a documented residual risk, reduced by the digest-pinned base,
+# repository/package signature checks, disabled weak dependencies, and retained
+# SBOM/provenance. Update SANDBOX_REFRESH_WEEK for each refresh. The approved
+# dynamic-tool exception below trades repeatable resolution for aged upstream
+# releases and upstream integrity metadata; these are not independent provenance.
+# For reproducibility, promote reviewed resolved versions/digests into a lock.
+
+# Base development/runtime dependencies.  No third-party repository or signing
+# key is added here; dnf uses the repositories shipped by the pinned base.
+RUN dnf install -y \
+      --setopt=install_weak_deps=False \
+      --setopt=gpgcheck=1 \
+      --setopt=repo_gpgcheck=1 \
+      --setopt=localpkg_gpgcheck=1 \
+      \
+      bash \
+      ca-certificates \
+      coreutils \
+      curl \
+      dumb-init \
+      file \
+      findutils \
+      gawk \
+      gzip \
+      jq \
+      less \
+      lsb-release \
+      man-db \
+      nano \
+      patch \
+      procps-ng \
+      ripgrep \
+      rsync \
+      shadow-utils \
+      tar \
+      tmux \
+      unzip \
+      util-linux \
+      vim-minimal \
+      wget \
+      which \
+      xdg-utils \
+      xz \
+      zip \
+      \
+      # rootless nested Podman and user-mode networking
+      fuse-overlayfs \
+      passt \
+      slirp4netns \
+      \
+      # git / ssh client; no host SSH material is mounted at runtime
+      git \
+      git-lfs \
+      openssh-clients \
+      \
+      # generic native build toolchain
+      autoconf \
+      automake \
+      binutils \
+      clang \
+      clang-tools-extra \
+      cmake \
+      gcc \
+      gcc-c++ \
+      gdb \
+      libtool \
+      make \
+      ninja-build \
+      pkgconf-pkg-config \
+      \
+      # common native libraries
+      glibc-devel \
+      libffi-devel \
+      liboqs \
+      liboqs-devel \
+      openssl-devel \
+      sqlite \
+      sqlite-devel \
+      zlib-devel \
+      \
+      # Python
+      python3 \
+      python3-devel \
+      python3-pip \
+      \
+      # JavaScript / TypeScript
+      nodejs \
+      npm \
+      \
+      # Go
+      golang \
+      \
+      # Rust
+      rust \
+      cargo \
+      \
+      # JVM / Java / Kotlin build support
+      java-21-openjdk-devel \
+      maven \
+      \
+      # Ruby
+      ruby \
+      ruby-devel \
+      rubygems \
+      \
+      # PHP
+      php-cli \
+      php-devel \
+      php-mbstring \
+      composer \
+      \
+      # Perl
+      perl \
+      perl-devel \
+      \
+      # Lua
+      lua \
+      lua-devel \
+      \
+      # Erlang / Elixir
+      erlang \
+      elixir \
+      \
+      # Haskell
+      ghc \
+      cabal-install \
+      \
+      # OCaml
+      ocaml \
+      opam \
+      \
+      # R
+      R-core \
+      R-core-devel \
+    && git lfs install --system \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf
+
+# Gradle is architecture-independent. Scoped, human-approved exception: official
+# release metadata buildTime substitutes for first publication time; it can
+# predate publication. No fallback to local, HTTP, tag, or file modification time.
+# Upgrade to authoritative publication timestamps when upstream exposes them.
+RUN <<'GRADLE'
+set -euo pipefail
+trap 'rm -f /tmp/gradle-releases.json /tmp/gradle-selection.tsv /tmp/gradle-checksum /tmp/gradle-bin.zip' EXIT
+curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+    --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    https://services.gradle.org/versions/all --output /tmp/gradle-releases.json
+python3 - /tmp/gradle-releases.json > /tmp/gradle-selection.tsv <<'PY'
+import datetime, json, re, sys
+
+cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=168)
+releases = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(releases, list) or not releases:
+    sys.exit("Malformed Gradle releases metadata")
+eligible = []
+for release in releases:
+    if not isinstance(release, dict) or type(release.get("final")) is not bool:
+        sys.exit("Malformed Gradle release entry")
+    if release["final"] is not True:
+        continue
+    version = release.get("version")
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+(?:\.[0-9]+)?", version):
+        sys.exit("Invalid final Gradle version")
+    if release.get("snapshot") is not False or release.get("nightly") is not False or release.get("releaseNightly") is not False or release.get("rcFor") != "" or release.get("milestoneFor") != "":
+        sys.exit("Conflicting final Gradle metadata")
+    timestamp = release.get("buildTime")
+    if not isinstance(timestamp, str) or not re.fullmatch(r"[0-9]{14}[+-][0-9]{4}", timestamp):
+        sys.exit("Missing or invalid authoritative Gradle buildTime")
+    published = datetime.datetime.strptime(timestamp, "%Y%m%d%H%M%S%z")
+    if published.astimezone(datetime.timezone.utc) > cutoff:
+        continue
+    url = release.get("downloadUrl")
+    checksum_url = release.get("checksumUrl")
+    if url != f"https://services.gradle.org/distributions/gradle-{version}-bin.zip" or checksum_url != url + ".sha256":
+        sys.exit("Invalid official Gradle download/checksum URL")
+    eligible.append((tuple(map(int, version.split("."))), version, url, checksum_url))
+if not eligible:
+    sys.exit("No eligible final Gradle release is at least 168 hours old")
+_, version, url, checksum_url = max(eligible)
+print(version, url, checksum_url, sep="\t")
+PY
+IFS=$'\t' read -r gradle_version gradle_url gradle_checksum_url < /tmp/gradle-selection.tsv
+curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+    --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    "${gradle_checksum_url}" --output /tmp/gradle-checksum
+gradle_sha256="$(python3 -c 'import re, sys; digest = open(sys.argv[1], encoding="ascii").read().strip(); re.fullmatch("[0-9a-fA-F]{64}", digest) or sys.exit("Invalid Gradle SHA-256"); print(digest)' /tmp/gradle-checksum)"
+curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+    --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    "${gradle_url}" --output /tmp/gradle-bin.zip
+printf '%s  %s\n' "${gradle_sha256}" /tmp/gradle-bin.zip | sha256sum --check --strict
+unzip -q /tmp/gradle-bin.zip -d /opt
+ln -s "/opt/gradle-${gradle_version}" /opt/gradle
+GRADLE
+
+# Preserve .NET 10 only; a newer major channel is not an implicit upgrade.
+# Microsoft release-date has day precision: use the end of that UTC day to avoid
+# understating age. Official SHA-512 is verified before any archive extraction.
+# No remote installer script is executed; metadata trust is the intentional ceiling.
+RUN <<'DOTNET'
+set -euo pipefail
+trap 'rm -f /tmp/dotnet-index.json /tmp/dotnet-channel-url /tmp/dotnet-releases.json /tmp/dotnet-selection.tsv /tmp/dotnet-sdk.tar.gz' EXIT
+case "${TARGETARCH}" in
+    amd64) dotnet_arch=x64 ;;
+    arm64) dotnet_arch=arm64 ;;
+    *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;;
+esac
+curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+    --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    https://builds.dotnet.microsoft.com/dotnet/release-metadata/releases-index.json --output /tmp/dotnet-index.json
+python3 - /tmp/dotnet-index.json > /tmp/dotnet-channel-url <<'PY'
+import json, sys
+
+index = json.load(open(sys.argv[1], encoding="utf-8"))
+channels = index.get("releases-index") if isinstance(index, dict) else None
+if not isinstance(channels, list) or any(not isinstance(channel, dict) for channel in channels):
+    sys.exit("Malformed Microsoft releases index")
+matches = [channel for channel in channels if channel.get("channel-version") == "10.0"]
+if len(matches) != 1:
+    sys.exit("Missing unique .NET 10.0 channel")
+url = matches[0].get("releases.json")
+if url not in {
+    "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json",
+    "https://dotnetcli.blob.core.windows.net/dotnet/release-metadata/10.0/releases.json",
+}:
+    sys.exit("Invalid official .NET 10.0 metadata URL")
+print(url)
+PY
+read -r dotnet_channel_url < /tmp/dotnet-channel-url
+curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+    --connect-timeout 15 --max-time 600 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    "${dotnet_channel_url}" --output /tmp/dotnet-releases.json
+python3 - /tmp/dotnet-releases.json "${dotnet_arch}" > /tmp/dotnet-selection.tsv <<'PY'
+import datetime, json, re, sys
+from urllib.parse import urlsplit
+
+cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=168)
+metadata = json.load(open(sys.argv[1], encoding="utf-8"))
+if not isinstance(metadata, dict) or metadata.get("channel-version") != "10.0" or not isinstance(metadata.get("releases"), list):
+    sys.exit("Malformed .NET 10.0 release metadata")
+arch = sys.argv[2]
+eligible = []
+for release in metadata["releases"]:
+    if not isinstance(release, dict):
+        sys.exit("Malformed .NET release entry")
+    release_version = release.get("release-version")
+    if not isinstance(release_version, str):
+        sys.exit("Missing .NET release version")
+    if "-" in release_version:
+        continue
+    if not re.fullmatch(r"10\.0\.[0-9]+", release_version):
+        sys.exit("Unexpected .NET release channel")
+    date = release.get("release-date")
+    if not isinstance(date, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date):
+        sys.exit("Missing or invalid .NET release-date")
+    published = datetime.datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=datetime.timezone.utc) + datetime.timedelta(days=1)
+    if published > cutoff:
+        continue
+    sdks = release.get("sdks")
+    if sdks is None:
+        sdks = [release.get("sdk")]
+    if not isinstance(sdks, list) or not sdks:
+        sys.exit("Missing .NET SDK metadata")
+    for sdk in sdks:
+        if not isinstance(sdk, dict) or not isinstance(sdk.get("version"), str):
+            sys.exit("Malformed .NET SDK")
+        version = sdk["version"]
+        if "-" in version:
+            continue
+        if not re.fullmatch(r"10\.0\.[0-9]+", version):
+            sys.exit("Unexpected .NET SDK major/minor channel")
+        files = sdk.get("files")
+        if not isinstance(files, list) or any(not isinstance(file, dict) for file in files):
+            sys.exit("Malformed .NET SDK artifacts")
+        matches = [file for file in files if file.get("rid") == f"linux-{arch}" and file.get("name") == f"dotnet-sdk-linux-{arch}.tar.gz"]
+        if len(matches) != 1:
+            sys.exit("Missing unique architecture-specific .NET SDK tarball")
+        artifact = matches[0]
+        url, digest = artifact.get("url"), artifact.get("hash")
+        if not isinstance(url, str) or any(character.isspace() for character in url):
+            sys.exit("Invalid .NET SDK URL")
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or parsed.netloc not in {"builds.dotnet.microsoft.com", "dotnetcli.blob.core.windows.net", "dotnetcli.azureedge.net"} or parsed.query or parsed.fragment or parsed.path != f"/dotnet/Sdk/{version}/dotnet-sdk-{version}-linux-{arch}.tar.gz":
+            sys.exit("Invalid official .NET SDK URL")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-fA-F]{128}", digest):
+            sys.exit("Missing or invalid official .NET SHA-512")
+        eligible.append((tuple(map(int, version.split("."))), published, url, digest))
+if not eligible:
+    sys.exit("No eligible stable .NET 10 SDK is at least 168 hours old")
+_, _, url, digest = max(eligible)
+print(url, digest, sep="\t")
+PY
+IFS=$'\t' read -r dotnet_url dotnet_sha512 < /tmp/dotnet-selection.tsv
+curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+    --connect-timeout 15 --max-time 900 --proto '=https' --proto-redir '=https' --tlsv1.2 \
+    "${dotnet_url}" --output /tmp/dotnet-sdk.tar.gz
+printf '%s  %s\n' "${dotnet_sha512}" /tmp/dotnet-sdk.tar.gz | sha512sum --check --strict
+install -d -m 0755 /opt/dotnet
+tar -xzf /tmp/dotnet-sdk.tar.gz -C /opt/dotnet
+ln -s /opt/dotnet/dotnet /usr/local/bin/dotnet
+DOTNET
+
+ENV DOTNET_ROOT=/opt/dotnet
+
+# uv itself is copied from an immutable, multi-architecture image.  Python
+# tools use exact direct versions, the seven-day uv exclusion window, and
+# no-build mode; a missing compatible wheel fails the build rather than falling
+# back to an unreviewed source build.
+COPY --from=ghcr.io/astral-sh/uv:0.11.6@sha256:b1e699368d24c57cda93c338a57a8c5a119009ba809305cc8e86986d4a006754 \
+     /uv /uvx /bin/
+
+RUN mkdir -p "${UV_TOOL_DIR}" "${UV_TOOL_BIN_DIR}" \
+    && uv tool install --python 3.12 "aider-chat==0.86.2" \
+    && uv tool install --python 3.12 "openhands==1.16.0"
+
+# Mistral Vibe is intentionally not installed: its current dependency set has
+# no usable wheel under UV_NO_BUILD=true.  The upgrade path is an aged,
+# reviewed wheel set before adding it to the agent allowlist.
+
+# Intentional exception, limited to this selected bootstrap block: npm packages
+# use the floating latest tag and lifecycle scripts are enabled.  These choices
+# lower reproducibility and the hook-execution ceiling, so changes require review.
+# The runtime npm_config_ignore_scripts=true default remains unchanged.
+# Standalone vendor installers from the earlier dirty draft are intentionally
+# omitted: no immutable, architecture-specific artifact/checksum contract was
+# available for them, so adding an unverified download-and-execute fallback
+# would fail the sandbox
+# contract.
+RUN npm config --global set audit true \
+    && npm config --global set fund false \
+    && npm config --global set ignore-scripts true \
+    && npm config --global set min-release-age 7 \
+    && npm config --global set update-notifier false \
+    && npm config --global set strict-ssl true \
+    && npm_config_ignore_scripts=false npm install --global --no-fund \
+      pnpm@latest \
+      yarn@latest \
+      typescript@latest \
+      tsx@latest \
+      @kilocode/cli@latest \
+      opencode-ai@latest \
+      @openai/codex@latest \
+      @google/gemini-cli@latest \
+      @qwen-code/qwen-code@latest \
+      @github/copilot@latest \
+      cline@latest \
+      @continuedev/cli@latest \
+      @moonshot-ai/kimi-code@latest \
+      @charmland/crush@latest \
+      droid@latest \
+      @ampcode/cli@latest
+
+RUN npm cache clean --force \
+    && rm -rf /root/.npm /home/podman/.npm
+
+# Resolve coder/agentapi through the official GitHub Releases list API. Python
+# selects the newest stable release with a valid, seven-day-old publication time
+# and emits its tag, asset ID, and API-provided SHA-256 digest together.
+# Intentional ceiling: only the first 100 releases are considered; fail closed
+# if none qualifies. Add pagination if this bounded window becomes insufficient.
+RUN case "${TARGETARCH}" in \
+      amd64) agentapi_asset="agentapi-linux-amd64" ;; \
+      arm64) agentapi_asset="agentapi-linux-arm64" ;; \
+      *) echo "unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+    && curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+         --connect-timeout 15 --max-time 600 \
+         --proto '=https' --proto-redir '=https' --tlsv1.2 \
+         --header 'Accept: application/vnd.github+json' \
+         --header 'X-GitHub-Api-Version: 2022-11-28' \
+         "https://api.github.com/repos/coder/agentapi/releases?per_page=100" \
+         --output /tmp/agentapi-releases.json \
+      && agentapi_metadata="$(python3 -c 'import datetime, json, re, sys; cutoff = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7); releases = json.load(open(sys.argv[1], encoding="utf-8")); asset_name = sys.argv[2]; eligible = [(release, datetime.datetime.fromisoformat(release["published_at"].replace("Z", "+00:00"))) for release in (releases if isinstance(releases, list) else []) if isinstance(release, dict) and release.get("draft") is False and release.get("prerelease") is False and isinstance(release.get("tag_name"), str) and release["tag_name"] and not any(character.isspace() for character in release["tag_name"]) and isinstance(release.get("published_at"), str) and release["published_at"] and datetime.datetime.fromisoformat(release["published_at"].replace("Z", "+00:00")).tzinfo is not None and datetime.datetime.fromisoformat(release["published_at"].replace("Z", "+00:00")).astimezone(datetime.timezone.utc) <= cutoff]; eligible.sort(key=lambda item: item[1], reverse=True); release = eligible[0][0] if eligible else sys.exit("No eligible agentapi release is at least 7 days old"); assets = release.get("assets"); matches = [asset for asset in assets if isinstance(asset, dict) and asset.get("name") == asset_name] if isinstance(assets, list) else []; asset = matches[0] if len(matches) == 1 else sys.exit("Selected agentapi release has no unique architecture asset"); asset_id = asset.get("id"); digest = asset.get("digest"); (isinstance(asset_id, int) and not isinstance(asset_id, bool) and asset_id > 0) or sys.exit("Selected agentapi asset ID is missing or invalid"); (isinstance(digest, str) and re.fullmatch("sha256:[0-9a-f]{64}", digest) is not None) or sys.exit("Selected agentapi asset SHA-256 digest is missing or invalid"); print(release["tag_name"], asset_id, digest, sep="\t")' \
+         /tmp/agentapi-releases.json "${agentapi_asset}")" \
+     && IFS=$'\t' read -r agentapi_tag agentapi_asset_id agentapi_digest <<< "${agentapi_metadata}" \
+     && agentapi_sha256="${agentapi_digest#sha256:}" \
+     && curl --fail --silent --show-error --location --retry 3 --retry-all-errors \
+          --connect-timeout 15 --max-time 600 \
+          --proto '=https' --proto-redir '=https' --tlsv1.2 \
+          --header 'Accept: application/octet-stream' \
+          --header 'X-GitHub-Api-Version: 2022-11-28' \
+         "https://api.github.com/repos/coder/agentapi/releases/assets/${agentapi_asset_id}" \
+         --output /tmp/agentapi \
+    && printf '%s  %s\n' "${agentapi_sha256}" /tmp/agentapi \
+         | sha256sum --check --strict \
+    && install -m 0755 /tmp/agentapi /usr/local/bin/agentapi \
+     && rm -f /tmp/agentapi-releases.json /tmp/agentapi
+
+# Avoid the Docker CLI/socket ambiguity: docker is a local compatibility name
+# for the nested Podman CLI and explicitly rejects DOCKER_HOST.
+RUN cat > /usr/local/bin/docker <<'EOF'
+#!/bin/sh
+set -eu
+
+if [ -n "${DOCKER_HOST:-}" ]; then
+    printf '%s\n' 'DOCKER_HOST is disabled in the sandbox' >&2
+    exit 78
+fi
+
+exec podman "$@"
+EOF
+RUN chmod 0755 /usr/local/bin/docker
+
+# Rootless storage is vfs by design: it works without a /dev/fuse device in the
+# outer sandbox.  Compose persists graphroot and supplies a bounded runtime tmpfs
+# for runroot.  The storage volume is never a host Docker/Podman socket.
+RUN install -d -m 0755 /etc/containers \
+    && cat > /etc/containers/storage.conf <<'EOF'
+[storage]
+driver = "vfs"
+runroot = "/tmp/podman-runroot"
+graphroot = "/home/podman/.local/share/containers/storage"
+
+[storage.options]
+ignore_chown_errors = "true"
+EOF
+RUN cat > /etc/containers/registries.conf <<'EOF'
+unqualified-search-registries = []
+EOF
+RUN cat > /etc/containers/containers.conf <<'EOF'
+[containers]
+netns = "private"
+utsns = "private"
+ipcns = "private"
+userns = "host"
+
+[network]
+default_rootless_network_cmd = "pasta"
+EOF
+
+# The outer runtime keeps no-new-privileges enabled, so setuid newuidmap cannot
+# be used.  Removing the image's subordinate ranges makes nested Podman use its
+# single UID/GID mapping instead of attempting that helper.  This is deliberate:
+# nested containers share the sandbox user identity rather than gaining a second
+# multi-user boundary; the outer non-root boundary remains the security limit.
+RUN test "$(id -u podman)" = 1000 \
+    && test "$(id -g podman)" = 1000 \
+    && touch /etc/subuid /etc/subgid \
+    && sed -i '/^podman:/d' /etc/subuid /etc/subgid \
+    && install -d -m 0700 -o podman -g podman \
+         /home/podman/.config \
+         /home/podman/.local \
+         /home/podman/.local/share \
+         /home/podman/.local/share/containers \
+         /home/podman/.cache \
+         /home/podman/.cursor \
+         /workspace \
+         /sandbox/config \
+         /run/user/1000 \
+    && chown -R podman:podman /home/podman /workspace /sandbox /run/user/1000
+COPY --chmod=0755 scripts/entrypoint-sandbox.sh /usr/local/bin/entrypoint-sandbox.sh
+
+RUN set -eux; \
+    for tool in \
+      bash git podman docker agentapi opencode kilo codex gemini qwen copilot \
+      cline cn kimi crush droid amp aider openhands uv uvx pnpm yarn tsc tsx \
+      go cargo rustc java dotnet node npm python3 ruby php perl lua elixir make; do \
+        command -v "${tool}" >/dev/null; \
+    done; \
+    agentapi --help >/dev/null; \
+    opencode --version >/dev/null
+
+# These paths must be created by the non-root entrypoint on the runtime tmpfs;
+# leaving build-time root-owned copies would make a read-only-container tmpfs
+# inherit ownership that the sandbox user cannot change.
+RUN rm -rf \
+      /tmp/agent-config \
+      /tmp/agent-cache \
+      /tmp/agent-data \
+      /tmp/agent-state \
+      /tmp/agent-runtime \
+      /tmp/podman-runroot
+
+LABEL org.agents-orchestrator.sandbox.variant="all" \
+      org.agents-orchestrator.sandbox.refresh-week="${SANDBOX_REFRESH_WEEK}" \
+      org.agents-orchestrator.sandbox.runtime-ceiling="helper-runtime-not-vm-jail"
+
+WORKDIR /workspace
+VOLUME ["/home/podman/.local/share/containers"]
+
+USER podman
+ENTRYPOINT ["/usr/local/bin/entrypoint-sandbox.sh"]
+CMD ["opencode"]
