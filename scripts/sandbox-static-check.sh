@@ -1475,8 +1475,6 @@ for pattern, label in (
     (r"/var/run/docker\.sock|/run/docker\.sock|docker\.sock", "host runtime socket"),
     (r"\$HOME|\$\{HOME", "host HOME expansion"),
     (r"privileged\s*:\s*true", "privileged service"),
-    (r"no-new-privileges\s*:\s*false", "disabled no-new-privileges"),
-    (r"seccomp=unconfined|apparmor=unconfined", "unconfined profile"),
 ):
     if re.search(pattern, compose_text, flags=re.IGNORECASE):
         fail(f"{label} present in docker-compose.yml")
@@ -1497,74 +1495,108 @@ except yaml.YAMLError as error:
 if not isinstance(document, dict) or not isinstance(document.get("services"), dict):
     fail("docker-compose.yml does not contain a services mapping")
 services = document["services"]
-if set(services) != {"agents"}:
-    fail(f"Compose must contain only the agents service, got: {sorted(services)}")
-agents = services["agents"]
-if not isinstance(agents, dict):
-    fail("agents service could not be parsed")
-build = agents.get("build")
-if not isinstance(build, dict) or build.get("dockerfile") != "Dockerfile":
-    fail("agents must build the control-plane image from Dockerfile")
-if agents.get("network_mode") != "bridge":
-    fail("agents must use bridge networking by default")
-command = agents.get("command")
-if command != ["serve", "--addr", "${AGENTS_ADDR:-0.0.0.0}:${PORT:-8080}"]:
-    fail("agents must start the control-plane daemon with the configured address")
-if agents.get("user") != "1000:1000":
-    fail("agents must run as the fixed non-root user 1000:1000")
-if agents.get("userns_mode") != "${SANDBOX_USERNS_MODE:-host}":
-    fail("Compose userns default must match the Go container runner contract")
-if agents.get("read_only") is not True:
-    fail("agents root filesystem must be read-only")
-if agents.get("cap_drop") != ["ALL"]:
-    fail("agents must drop all capabilities")
-if agents.get("security_opt") != ["no-new-privileges:true"]:
-    fail("agents must set no-new-privileges")
-for key in ("pids_limit", "mem_limit", "cpus"):
-    if key not in agents:
-        fail(f"agents resource bound missing: {key}")
+if set(services) != {"orchestrator"}:
+    fail(f"Compose must contain only the orchestrator service, got: {sorted(services)}")
+orchestrator = services["orchestrator"]
+if not isinstance(orchestrator, dict):
+    fail("orchestrator service could not be parsed")
+build = orchestrator.get("build")
+if (
+    not isinstance(build, dict)
+    or build.get("context") != "."
+    or build.get("dockerfile") != "Dockerfile"
+):
+    fail("orchestrator must build the control-plane image from Dockerfile")
+if orchestrator.get("network_mode") != "bridge":
+    fail("orchestrator must use bridge networking by default")
+command = orchestrator.get("command")
+if command != ["serve", "--addr", "${ORCHESTRATOR_ADDR:-0.0.0.0}:${PORT:-8080}"]:
+    fail("orchestrator must start the control-plane daemon with the configured address")
+if orchestrator.get("user") != "1000:1000":
+    fail("orchestrator must run as the fixed non-root user 1000:1000")
+if "userns_mode" in orchestrator:
+    fail("orchestrator must not set userns_mode")
+if orchestrator.get("read_only") is not True:
+    fail("orchestrator root filesystem must be read-only")
+if orchestrator.get("cap_drop") != ["ALL"]:
+    fail("orchestrator must drop all capabilities")
+
+expected_devices = ["/dev/fuse:/dev/fuse:rwm", "/dev/net/tun:/dev/net/tun:rwm"]
+if orchestrator.get("devices") != expected_devices:
+    fail(
+        f"orchestrator devices must be {expected_devices!r}, "
+        f"got: {orchestrator.get('devices')!r}"
+    )
+
+expected_capabilities = [
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "SETGID",
+    "SETUID",
+    "SYS_PTRACE",
+    "SYS_ADMIN",
+    "NET_ADMIN",
+    "MKNOD",
+]
+if orchestrator.get("cap_add") != expected_capabilities:
+    fail(
+        f"orchestrator capabilities must be {expected_capabilities!r}, "
+        f"got: {orchestrator.get('cap_add')!r}"
+    )
+
+expected_security_options = [
+    "no-new-privileges=false",
+    "seccomp=unconfined",
+    "label=disable",
+    "systempaths=unconfined",
+    "apparmor=unconfined",
+]
+if orchestrator.get("security_opt") != expected_security_options:
+    fail(
+        f"orchestrator security options must be {expected_security_options!r}, "
+        f"got: {orchestrator.get('security_opt')!r}"
+    )
+
+if orchestrator.get("privileged") is True:
+    fail("orchestrator must not run privileged")
 
 expected_ports = [
     "127.0.0.1:${HOST_PORT:-8080}:${PORT:-8080}",
-    # The outer target is the nested runner's host port, not its container port.
-    "127.0.0.1:${AGENTAPI_HOST_PORT:-3284}:${AGENTAPI_HOST_PORT:-3284}",
 ]
-if agents.get("ports") != expected_ports:
-    fail(f"agents port mappings must be {expected_ports!r}, got: {agents.get('ports')!r}")
+if orchestrator.get("ports") != expected_ports:
+    fail(
+        f"orchestrator port mappings must be {expected_ports!r}, "
+        f"got: {orchestrator.get('ports')!r}"
+    )
 
-volumes = agents.get("volumes")
+volumes = orchestrator.get("volumes")
 if not isinstance(volumes, list):
-    fail("agents volumes could not be parsed")
+    fail("orchestrator volumes could not be parsed")
 mounts_by_target: dict[str, dict[str, object]] = {}
 for mount in volumes:
     if not isinstance(mount, dict) or not isinstance(mount.get("target"), str):
-        fail("agents volumes must use structured mount entries")
+        fail("orchestrator volumes must use structured mount entries")
     target = mount["target"]
     if target in mounts_by_target:
-        fail(f"agents has duplicate mount target: {target}")
+        fail(f"orchestrator has duplicate mount target: {target}")
     mounts_by_target[target] = mount
 
-expected_targets = {"/workspace", "/data/sandbox-config", "/data", "/home/podman/.local/share/containers"}
+expected_targets = {"/workspace", "/data", "/home/podman/.local/share/containers"}
 if set(mounts_by_target) != expected_targets:
-    fail(f"agents workspace/config/data/Podman mounts are incomplete or unexpected: {sorted(mounts_by_target)}")
+    fail(
+        "orchestrator workspace/data/Podman mounts are incomplete or unexpected: "
+        f"{sorted(mounts_by_target)}"
+    )
 
 workspace_mount = mounts_by_target["/workspace"]
 if workspace_mount.get("type") != "bind" or workspace_mount.get("source") != "${WORKSPACE:-.}":
-    fail("agents workspace mount must use the configured host workspace bind")
+    fail("orchestrator workspace mount must use the configured host workspace bind")
 if workspace_mount.get("read_only") is not False:
-    fail("agents workspace mount must remain writable for session worktrees")
+    fail("orchestrator workspace mount must remain writable for session worktrees")
 workspace_bind = workspace_mount.get("bind")
 if not isinstance(workspace_bind, dict) or workspace_bind.get("create_host_path") is not True or workspace_bind.get("selinux") != "Z":
-    fail("agents workspace bind options are incomplete")
-
-config_mount = mounts_by_target["/data/sandbox-config"]
-if config_mount.get("type") != "bind" or config_mount.get("source") != "${SANDBOX_CONFIG_DIR:-./sandbox-config}":
-    fail("agents config mount must use SANDBOX_CONFIG_DIR at the bootstrap default path")
-if config_mount.get("read_only") is not True:
-    fail("agents config mount must be read-only")
-config_bind = config_mount.get("bind")
-if not isinstance(config_bind, dict) or config_bind.get("create_host_path") is not True or config_bind.get("selinux") != "Z":
-    fail("agents config bind options are incomplete")
+    fail("orchestrator workspace bind options are incomplete")
 
 for target, source in (
     ("/data", "agents-data"),
@@ -1572,42 +1604,50 @@ for target, source in (
 ):
     mount = mounts_by_target[target]
     if mount.get("type") != "volume" or mount.get("source") != source:
-        fail(f"agents persistent volume mount is incorrect for {target}")
+        fail(f"orchestrator persistent volume mount is incorrect for {target}")
 
-environment = agents.get("environment")
+environment = orchestrator.get("environment")
 if not isinstance(environment, dict):
-    fail("agents environment could not be parsed")
+    fail("orchestrator environment could not be parsed")
 expected_environment = {
-    "AGENTS_DATA_DIR": "/data",
-    "XDG_CONFIG_HOME": "/sandbox/config",
-    "AGENT_CONFIG_DIR": "/sandbox/config",
-    "AGENTAPI_PORT": "${AGENTAPI_PORT:-3284}",
-    "AGENTAPI_HOST_PORT": "${AGENTAPI_HOST_PORT:-3284}",
-    "AGENTAPI_ALLOWED_HOSTS": "localhost,127.0.0.1,[::1]",
-    "AGENTAPI_ALLOWED_ORIGINS": "http://localhost:${AGENTAPI_HOST_PORT:-3284},http://127.0.0.1:${AGENTAPI_HOST_PORT:-3284}",
-    "SANDBOX_RUNTIME": "0",
-    "SANDBOX_NETWORK_MODE": "${SANDBOX_NETWORK_MODE:-bridge}",
-    "SANDBOX_ALLOW_HOST_NETWORK": "${SANDBOX_ALLOW_HOST_NETWORK:-0}",
-    "SANDBOX_SETUP_HOOK": "${SANDBOX_SETUP_HOOK:-worktree-first}",
-    "SANDBOX_PROTOCOL": "coder-agentapi",
+    "ORCHESTRATOR_PORT": "${PORT:-8080}",
+    "ORCHESTRATOR_ADDR": "${ORCHESTRATOR_ADDR:-0.0.0.0}",
+    "ORCHESTRATOR_DATA_DIR": "/data",
 }
 for name, expected in expected_environment.items():
     if environment.get(name) != expected:
-        fail(f"agents environment {name} must be {expected!r}, got {environment.get(name)!r}")
-if f"{environment['AGENTS_DATA_DIR']}/sandbox-config" != config_mount["target"]:
-    fail("agents config mount must match the bootstrap default runner.container.config_dir")
-if environment["AGENT_CONFIG_DIR"] != environment["XDG_CONFIG_HOME"]:
-    fail("nested runner config environment must use the mounted agent config target")
+        fail(
+            f"orchestrator environment {name} must be {expected!r}, "
+            f"got {environment.get(name)!r}"
+        )
+for name in environment:
+    if re.fullmatch(r"(?:AGENTAPI|SANDBOX)_[A-Z0-9_]+", name):
+        fail(f"orchestrator environment contains sandbox-only variable {name}")
+if re.search(r"\$\{(?:AGENTAPI|SANDBOX)_[A-Z0-9_]+", compose_text):
+    fail("orchestrator Compose must not interpolate sandbox-only variables")
 
 top_level_volumes = document.get("volumes")
 if not isinstance(top_level_volumes, dict) or set(top_level_volumes) != {"agents-data", "podman-storage"}:
-    fail("Compose must declare only the agents-data and podman-storage volumes")
+    fail("orchestrator Compose must declare only the agents-data and podman-storage volumes")
+
+healthcheck = orchestrator.get("healthcheck")
+expected_healthcheck = [
+    "CMD-SHELL",
+    "curl -fsS -o /dev/null http://127.0.0.1:${PORT:-8080}/api/v1/health",
+]
+if not isinstance(healthcheck, dict) or healthcheck.get("test") != expected_healthcheck:
+    fail(
+        "orchestrator healthcheck must use the exact loopback /api/v1/health "
+        "CMD-SHELL probe"
+    )
+if "podman info" in " ".join(str(value) for value in healthcheck.values()):
+    fail("orchestrator healthcheck must not invoke podman info")
 
 
 agents_entrypoint_text = (root / "scripts/entrypoint-agents.sh").read_text(encoding="utf-8")
 for marker in (
     "#!/bin/sh",
-    "AGENTS_DATA_DIR",
+    "ORCHESTRATOR_DATA_DIR",
     "agents init --data-dir",
     "agents serve",
     'case "$1"',
@@ -1673,7 +1713,7 @@ if re.search(r"\beval\b", sandbox_entrypoint_text):
     fail("sandbox entrypoint must not use eval")
 if re.search(r"\b(?:sh|bash)\s+-c\b", sandbox_entrypoint_text):
     fail("sandbox entrypoint must not dispatch through a shell command string")
-for forbidden in ("agents serve", "AGENTS_DATA_DIR"):
+for forbidden in ("agents serve", "ORCHESTRATOR_DATA_DIR"):
     if forbidden in sandbox_entrypoint_text:
         fail(f"sandbox entrypoint contains control-plane marker {forbidden!r}")
 

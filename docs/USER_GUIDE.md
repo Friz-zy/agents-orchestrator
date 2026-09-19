@@ -27,8 +27,8 @@ Creates:
 - `./data/db/agents.db` — SQLite database
 - `./data/logs/`, `./data/artifacts/`, `./data/state/` — subdirectories (0700)
 
-If `--data-dir` is omitted, the `AGENTS_DATA_DIR` environment variable is used,
-then `~/.agents` as fallback.
+If `--data-dir` is omitted, the `ORCHESTRATOR_DATA_DIR` environment variable is
+used, then `~/.agents` as fallback.
 
 ## Configuration
 

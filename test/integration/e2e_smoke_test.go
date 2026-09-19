@@ -36,7 +36,7 @@ func TestSmokePrimaryFlowEndToEnd(t *testing.T) {
 	run := func(args ...string) string {
 		t.Helper()
 		cmd := exec.Command(bin, args...)
-		cmd.Env = append(os.Environ(), "HOME="+home, "AGENTS_DATA_DIR=")
+		cmd.Env = append(os.Environ(), "HOME="+home, "ORCHESTRATOR_DATA_DIR=")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("agents %v: %v: %s", args, err, out)
@@ -97,7 +97,7 @@ func TestSmokePrimaryFlowEndToEnd(t *testing.T) {
 
 	addr := freeLocalAddr(t)
 	server := exec.Command(bin, "serve", "--addr", addr, "--data-dir", data)
-	server.Env = append(os.Environ(), "HOME="+home, "AGENTS_DATA_DIR=")
+	server.Env = append(os.Environ(), "HOME="+home, "ORCHESTRATOR_DATA_DIR=")
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}

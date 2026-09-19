@@ -151,8 +151,8 @@ This directory is gitignored.
   `--key value` parser (`flagSet` in `phase1.go`). This avoids dependencies and
   keeps the binary small.
 - **No package-global state.** All dependencies are composed in `bootstrap.New()`
-  and `Container.Open()`. The `AGENTS_DATA_DIR` environment variable is the only
-  implicit resolution, and it lives in bootstrap.
+  and `Container.Open()`. The `ORCHESTRATOR_DATA_DIR` environment variable is the
+  only implicit resolution, and it lives in bootstrap.
 - **Strict YAML.** Config decoding uses `yaml.Decoder.KnownFields(true)`. Legacy
   keys produce descriptive errors via `CheckLegacyKeys`.
 - **Error messages never leak secrets.** Application errors that originate from

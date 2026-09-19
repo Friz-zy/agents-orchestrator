@@ -5,9 +5,9 @@ set -eu
 # policy belong to entrypoint-sandbox.sh and must not be reachable through this
 # image's command dispatch.
 
-data_dir="${AGENTS_DATA_DIR:-/data}"
-port="${PORT:-8080}"
-address="${AGENTS_ADDR:-0.0.0.0}"
+data_dir="${ORCHESTRATOR_DATA_DIR:-/data}"
+port="${ORCHESTRATOR_PORT:-8080}"
+address="${ORCHESTRATOR_ADDR:-0.0.0.0}"
 
 mkdir -p "$data_dir"
 

@@ -70,8 +70,8 @@ ENV HOME=/home/podman \
     XDG_CONFIG_HOME=/home/podman/.config \
     XDG_CACHE_HOME=/home/podman/.cache \
     XDG_DATA_HOME=/home/podman/.local/share \
-    AGENTS_DATA_DIR=/data \
-    PORT=8080
+    ORCHESTRATOR_DATA_DIR=/data \
+    ORCHESTRATOR_PORT=8080
 
 WORKDIR /workspace
 

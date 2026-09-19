@@ -54,8 +54,8 @@ func TestCLIServeUsesDataDirFlag(t *testing.T) {
 }
 
 // TestCLIServeFailsWithoutResolvableDataDir proves the resolution chain still
-// ends in an error when no explicit dir, no AGENTS_DATA_DIR and no HOME exist,
-// so the fix above cannot mask a silent fallback.
+// ends in an error when no explicit dir, no ORCHESTRATOR_DATA_DIR and no HOME
+// exist, so the fix above cannot mask a silent fallback.
 func TestCLIServeFailsWithoutResolvableDataDir(t *testing.T) {
 	workdir, err := os.Getwd()
 	if err != nil {
@@ -68,7 +68,7 @@ func TestCLIServeFailsWithoutResolvableDataDir(t *testing.T) {
 	}
 
 	cmd := exec.Command(bin, "serve", "--addr", freeLocalAddr(t))
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "AGENTS_DATA_DIR="}
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ORCHESTRATOR_DATA_DIR="}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		t.Fatalf("serve without resolvable data dir unexpectedly succeeded: %s", out)

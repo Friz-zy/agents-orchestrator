@@ -35,7 +35,7 @@ import (
 
 // EnvDataDir is the environment variable that overrides the data directory.
 // When unset, bootstrap defaults to <user-home>/.agents.
-const EnvDataDir = "AGENTS_DATA_DIR"
+const EnvDataDir = "ORCHESTRATOR_DATA_DIR"
 
 // Container holds the composed Phase-0 use cases and their adapters. The SQLite
 // store and Phase-1 use cases are opened on demand via Open (the init/validate
@@ -52,7 +52,8 @@ type Container struct {
 // Options configures bootstrap resolution.
 type Options struct {
 	// DataDir explicitly overrides the data directory. If empty, the
-	// AGENTS_DATA_DIR environment variable is consulted, then <home>/.agents.
+	// ORCHESTRATOR_DATA_DIR environment variable is consulted, then
+	// <home>/.agents.
 	DataDir string
 }
 
@@ -370,7 +371,7 @@ func buildProxyRegistry(ctx context.Context, store *sqlite.Store, ids ports.IDGe
 
 // resolveDataDir returns the absolute data directory. It checks, in order:
 //  1. an explicit override passed via Options
-//  2. the AGENTS_DATA_DIR environment variable
+//  2. the ORCHESTRATOR_DATA_DIR environment variable
 //  3. <user-home>/.agents
 //
 // No implicit $HOME path is used outside this function (ADR-006).

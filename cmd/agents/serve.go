@@ -16,7 +16,8 @@ import (
 
 // runServe starts the HTTP adapter. The global --data-dir extracted by main
 // is forwarded here; an explicit local --data-dir flag wins when both are
-// given. Without either, bootstrap resolves AGENTS_DATA_DIR, then ~/.agents.
+// given. Without either, bootstrap resolves ORCHESTRATOR_DATA_DIR, then
+// ~/.agents.
 func runServe(args []string, globalDataDir string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", "127.0.0.1:9191", "listen address (loopback by default)")
